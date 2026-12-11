@@ -52,6 +52,11 @@ Não existe backend, login real, envio de formulário, contato WhatsApp, reserva
 - docs/brand-system.md — sistema visual e direção de arte.
 - docs/product-architecture.md — pilares e evolução do produto.
 - docs/asset-credits.md — fontes das imagens demonstrativas.
+- docs/cloudflare-pre-registration.md — adaptação autônoma e segura do pré-cadastro para Workers, Static Assets e D1.
+
+## Pré-cadastro Cloudflare
+
+A implementação isolada está em `cloudflare/`. Ela preserva o fluxo e a identidade visual do Laravel histórico, mas permanece deliberadamente sem coleta até aprovação do aviso de privacidade e homologação. Consulte `cloudflare/README.md` para a demonstração local.
 
 
 ## Fotografias regionais e proteção

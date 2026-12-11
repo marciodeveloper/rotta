@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "check": "node --check assets/js/app.js && node --check assets/js/data.js"
+    "check": "node --check assets/js/app.js && node --check assets/js/data.js && npm --prefix cloudflare run check && npm --prefix cloudflare test",
+    "cloudflare:dev": "npm --prefix cloudflare run dev",
+    "cloudflare:preview": "npm --prefix cloudflare run preview",
+    "cloudflare:test": "npm --prefix cloudflare test"
   }
 }

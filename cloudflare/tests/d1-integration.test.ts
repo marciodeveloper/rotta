@@ -1,0 +1,207 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createTestHarness, type TestHarness } from 'wrangler';
+import { decryptString } from '../src/worker/crypto';
+import { deliverOutboxMessage } from '../src/worker/email';
+import { testHandlers } from '../src/worker';
+import type { Env } from '../src/worker/types';
+
+const origin = 'https://example.test';
+const encryptionKey = 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8';
+const baseVars = {
+  APP_ORIGIN: origin,
+  COLLECTION_ENABLED: 'true',
+  TURNSTILE_SITE_KEY: 'test-site-key',
+  TURNSTILE_EXPECTED_ACTION: 'pre_registration',
+  TURNSTILE_EXPECTED_HOSTNAME: 'example.test',
+  CONFIRMATION_TTL_MINUTES: '60',
+  DATA_HMAC_KEY_VERSION: 'test-v2',
+  DATA_ENCRYPTION_KEY_VERSION: 'test-v2',
+  RESEND_DAILY_LIMIT: '90',
+  RESEND_FROM: '',
+};
+
+const payload = (suffix = '') => ({
+  applicant_type: 'company', document: suffix ? '12.ABC.345/01DE-35' : '11.222.333/0001-81',
+  business_name: `Café do Vale${suffix}`, category: 'Gastronomia',
+  short_description: 'Café regional com produtos artesanais e atendimento local.', responsible_name: 'Maria de Teste',
+  email: suffix ? `contato${suffix}@example.test` : 'contato@example.test', phone: suffix ? '(24) 99999-7777' : '(24) 99999-8888',
+  website: 'https://example.test', instagram: '@cafedovale', address_mode: 'public_address', postal_code: '27700-000',
+  street: 'Rua de Teste', street_number: '100', complement: '', neighborhood: 'Centro', city: 'Vassouras', state: 'RJ',
+  service_area: '', google_place_id: '', latitude: '', longitude: '', marketing_opt_in: false, privacy_accepted: true,
+  privacy_notice_version: 'test-2026.01', 'cf-turnstile-response': 'mock-token', company_website: '',
+});
+
+const createRequest = (body: unknown, key = crypto.randomUUID(), ip = '192.0.2.10'): Request => new Request(`${origin}/api/pre-registrations`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', Origin: origin, 'Sec-Fetch-Site': 'same-origin', 'Idempotency-Key': key, 'CF-Connecting-IP': ip },
+  body: JSON.stringify(body),
+});
+
+const resendRequest = (body: unknown): Request => new Request(`${origin}/api/pre-registrations/resend`, {
+  method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin, 'Sec-Fetch-Site': 'same-origin', 'CF-Connecting-IP': '192.0.2.20' }, body: JSON.stringify(body),
+});
+
+const context = (): { execution: ExecutionContext; pending: Promise<unknown>[] } => {
+  const pending: Promise<unknown>[] = [];
+  return {
+    pending,
+    execution: { waitUntil: (promise: Promise<unknown>) => { pending.push(promise); }, passThroughOnException: () => undefined, props: {} } as unknown as ExecutionContext,
+  };
+};
+
+let harness: TestHarness;
+let env: Env;
+
+beforeAll(async () => {
+  harness = createTestHarness({
+    workers: [{
+      configPath: new URL('../wrangler.jsonc', import.meta.url),
+      vars: baseVars,
+      secrets: {
+        TURNSTILE_SECRET_KEY: 'test-only-turnstile-secret',
+        DATA_HMAC_PEPPER: 'test-pepper-with-at-least-thirty-two-characters',
+        DATA_ENCRYPTION_KEY: encryptionKey,
+        RESEND_API_KEY: '',
+      },
+    }],
+  });
+  await harness.listen();
+  const worker = harness.getWorker<Env>();
+  await worker.applyD1Migrations('DB');
+  env = await worker.getEnv();
+}, 30_000);
+
+beforeEach(async () => {
+  vi.unstubAllGlobals();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM email_outbox_messages'),
+    env.DB.prepare('DELETE FROM email_confirmation_tokens'),
+    env.DB.prepare('DELETE FROM pre_registration_status_histories'),
+    env.DB.prepare('DELETE FROM pre_registrations'),
+    env.DB.prepare('DELETE FROM idempotency_keys'),
+    env.DB.prepare('DELETE FROM rate_limits'),
+    env.DB.prepare('DELETE FROM resend_daily_quotas'),
+    env.DB.prepare("DELETE FROM privacy_notices WHERE id = 'test-notice'"),
+  ]);
+  await env.DB.prepare(`INSERT INTO privacy_notices (id, version, title, content, controller_name, contact_email, purpose, legal_basis, retention_days, is_current, status, published_at)
+    VALUES ('test-notice','test-2026.01','Aviso homologado','Conteúdo de teste','ROTTA','privacy@example.test','Homologação','Consentimento',30,1,'published',CURRENT_TIMESTAMP)`).run();
+});
+
+afterAll(async () => {
+  vi.unstubAllGlobals();
+  await harness.close();
+});
+
+describe('D1 critical flows', () => {
+  it('persists the complete flow atomically and authenticates each encrypted field context', async () => {
+    const run = context();
+    const response = await testHandlers.handleCreate(createRequest(payload()), env, run.execution, async () => true);
+    expect(response.status).toBe(202);
+    await Promise.all(run.pending);
+
+    const registration = await env.DB.prepare('SELECT id, email_encrypted, status, privacy_notice_version FROM pre_registrations').first<{ id: string; email_encrypted: string; status: string; privacy_notice_version: string }>();
+    expect(registration).toMatchObject({ status: 'pending_email_confirmation', privacy_notice_version: 'test-2026.01' });
+    expect(await decryptString(registration!.email_encrypted, encryptionKey, `registration:${registration!.id}:email`)).toBe('contato@example.test');
+    await expect(decryptString(registration!.email_encrypted, encryptionKey, `registration:${registration!.id}:phone`)).rejects.toThrow();
+    expect((await env.DB.prepare('SELECT COUNT(*) AS count FROM pre_registration_status_histories').first<{ count: number }>())?.count).toBe(1);
+    expect((await env.DB.prepare('SELECT COUNT(*) AS count FROM email_confirmation_tokens').first<{ count: number }>())?.count).toBe(1);
+    expect((await env.DB.prepare('SELECT COUNT(*) AS count FROM email_outbox_messages').first<{ count: number }>())?.count).toBe(1);
+  });
+
+  it('binds an idempotency key to the exact payload', async () => {
+    const key = crypto.randomUUID();
+    const first = await testHandlers.handleCreate(createRequest(payload(), key), env, context().execution, async () => true);
+    const replay = await testHandlers.handleCreate(createRequest(payload(), key), env, context().execution, async () => true);
+    const changed = await testHandlers.handleCreate(createRequest({ ...payload(), business_name: 'Outro nome' }, key), env, context().execution, async () => true);
+    expect([first.status, replay.status, changed.status]).toEqual([202, 202, 409]);
+    expect((await env.DB.prepare('SELECT COUNT(*) AS count FROM pre_registrations').first<{ count: number }>())?.count).toBe(1);
+  });
+
+  it('deduplicates concurrent submissions with distinct idempotency keys', async () => {
+    const [first, second] = await Promise.all([
+      testHandlers.handleCreate(createRequest(payload(), crypto.randomUUID(), '192.0.2.11'), env, context().execution, async () => true),
+      testHandlers.handleCreate(createRequest(payload(), crypto.randomUUID(), '192.0.2.12'), env, context().execution, async () => true),
+    ]);
+    expect(first.status).toBe(202);
+    expect(second.status).toBe(202);
+    expect((await env.DB.prepare('SELECT COUNT(*) AS count FROM pre_registrations').first<{ count: number }>())?.count).toBe(1);
+  }, 15_000);
+
+  it('fails Turnstile closed without creating partial records', async () => {
+    const response = await testHandlers.handleCreate(createRequest(payload()), env, context().execution, async () => false);
+    expect(response.status).toBe(422);
+    expect((await env.DB.prepare('SELECT COUNT(*) AS count FROM pre_registrations').first<{ count: number }>())?.count).toBe(0);
+  });
+
+  it('blocks untrusted origins and a draft-only privacy state before persistence', async () => {
+    const hostile = createRequest(payload());
+    hostile.headers.set('Origin', 'https://attacker.invalid');
+    hostile.headers.set('Sec-Fetch-Site', 'cross-site');
+    expect((await testHandlers.handleCreate(hostile, env, context().execution, async () => true)).status).toBe(403);
+    await env.DB.prepare("DELETE FROM privacy_notices WHERE id = 'test-notice'").run();
+    expect((await testHandlers.handleCreate(createRequest(payload()), env, context().execution, async () => true)).status).toBe(503);
+    expect((await env.DB.prepare('SELECT COUNT(*) AS count FROM pre_registrations').first<{ count: number }>())?.count).toBe(0);
+  });
+
+  it('rolls back the whole batch and returns 503 on a real D1 failure', async () => {
+    await env.DB.prepare("CREATE TRIGGER force_registration_failure BEFORE INSERT ON pre_registrations BEGIN SELECT RAISE(ABORT, 'forced'); END").run();
+    try {
+      const response = await testHandlers.handleCreate(createRequest(payload()), env, context().execution, async () => true);
+      expect(response.status).toBe(503);
+      const counts = await env.DB.batch([
+        env.DB.prepare('SELECT COUNT(*) AS count FROM pre_registrations'),
+        env.DB.prepare('SELECT COUNT(*) AS count FROM email_confirmation_tokens'),
+        env.DB.prepare('SELECT COUNT(*) AS count FROM idempotency_keys'),
+      ]);
+      expect(counts.map((result) => (result.results[0] as { count: number }).count)).toEqual([0, 0, 0]);
+    } finally {
+      await env.DB.prepare('DROP TRIGGER force_registration_failure').run();
+    }
+  });
+
+  it('confirms a valid token once and rejects reuse and expiry', async () => {
+    await testHandlers.handleCreate(createRequest(payload()), env, context().execution, async () => true);
+    const outbox = await env.DB.prepare('SELECT id, confirmation_token_encrypted FROM email_outbox_messages').first<{ id: string; confirmation_token_encrypted: string }>();
+    const token = await decryptString(outbox!.confirmation_token_encrypted, encryptionKey, `outbox:${outbox!.id}:confirmation-token`);
+    expect((await testHandlers.handleConfirm(token, env)).status).toBe(200);
+    expect((await testHandlers.handleConfirm(token, env)).status).toBe(410);
+    expect((await env.DB.prepare('SELECT status FROM pre_registrations').first<{ status: string }>())?.status).toBe('under_review');
+
+    await testHandlers.handleCreate(createRequest(payload('-2'), crypto.randomUUID(), '192.0.2.13'), env, context().execution, async () => true);
+    const expired = await env.DB.prepare("SELECT o.id, o.confirmation_token_encrypted, t.id AS token_id FROM email_outbox_messages o JOIN email_confirmation_tokens t ON t.id = o.email_confirmation_token_id WHERE o.business_name LIKE '%-2'").first<{ id: string; confirmation_token_encrypted: string; token_id: string }>();
+    await env.DB.prepare("UPDATE email_confirmation_tokens SET expires_at = datetime(CURRENT_TIMESTAMP, '-1 minute') WHERE id = ?1").bind(expired!.token_id).run();
+    const expiredToken = await decryptString(expired!.confirmation_token_encrypted, encryptionKey, `outbox:${expired!.id}:confirmation-token`);
+    expect((await testHandlers.handleConfirm(expiredToken, env)).status).toBe(410);
+  });
+
+  it('resends neutrally while rotating to exactly one active confirmation token', async () => {
+    await testHandlers.handleCreate(createRequest(payload()), env, context().execution, async () => true);
+    const response = await testHandlers.handleResend(resendRequest({
+      applicant_type: 'company', document: '11.222.333/0001-81', email: 'contato@example.test', 'cf-turnstile-response': 'mock-token',
+    }), env, context().execution, async () => true);
+    expect(response.status).toBe(202);
+    expect((await env.DB.prepare('SELECT COUNT(*) AS count FROM email_confirmation_tokens').first<{ count: number }>())?.count).toBe(2);
+    expect((await env.DB.prepare('SELECT COUNT(*) AS count FROM email_confirmation_tokens WHERE is_active = 1').first<{ count: number }>())?.count).toBe(1);
+    expect((await env.DB.prepare('SELECT COUNT(*) AS count FROM email_outbox_messages').first<{ count: number }>())?.count).toBe(2);
+  });
+
+  it('retries temporary Resend failures, prevents concurrent sends and enforces the daily cap', async () => {
+    await testHandlers.handleCreate(createRequest(payload()), env, context().execution, async () => true);
+    const outbox = await env.DB.prepare('SELECT id FROM email_outbox_messages').first<{ id: string }>();
+    const mailEnv = { ...env, RESEND_API_KEY: 'test-only', RESEND_FROM: 'ROTTA <test@example.test>', RESEND_DAILY_LIMIT: '2' };
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response('temporary', { status: 503 })).mockResolvedValue(new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await deliverOutboxMessage(mailEnv, outbox!.id);
+    expect((await env.DB.prepare('SELECT status, attempts, last_error_code FROM email_outbox_messages WHERE id = ?1').bind(outbox!.id).first<{ status: string; attempts: number; last_error_code: string }>())).toMatchObject({ status: 'pending', attempts: 1, last_error_code: 'resend_http_503' });
+    await env.DB.prepare('UPDATE email_outbox_messages SET available_at = CURRENT_TIMESTAMP WHERE id = ?1').bind(outbox!.id).run();
+    await Promise.all([deliverOutboxMessage(mailEnv, outbox!.id), deliverOutboxMessage(mailEnv, outbox!.id)]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect((await env.DB.prepare('SELECT status, attempts FROM email_outbox_messages WHERE id = ?1').bind(outbox!.id).first<{ status: string; attempts: number }>())).toMatchObject({ status: 'sent', attempts: 2 });
+    expect((await env.DB.prepare('SELECT reserved_count FROM resend_daily_quotas').first<{ reserved_count: number }>())?.reserved_count).toBe(2);
+    await testHandlers.handleCreate(createRequest(payload('-2'), crypto.randomUUID(), '192.0.2.14'), env, context().execution, async () => true);
+    const capped = await env.DB.prepare("SELECT id FROM email_outbox_messages WHERE business_name LIKE '%-2'").first<{ id: string }>();
+    await deliverOutboxMessage(mailEnv, capped!.id);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect((await env.DB.prepare('SELECT status FROM email_outbox_messages WHERE id = ?1').bind(capped!.id).first<{ status: string }>())?.status).toBe('pending');
+  });
+});

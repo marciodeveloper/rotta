@@ -1,0 +1,25 @@
+SELECT
+  contract_version,
+  source_id,
+  source,
+  applicant_type,
+  document_hash,
+  document_hash_v2,
+  email_hash,
+  email_hash_v2,
+  phone_hash,
+  phone_hash_v2,
+  hash_key_version,
+  encryption_key_version,
+  document_last_four,
+  business_name,
+  category,
+  city,
+  state,
+  status,
+  email_confirmed_at,
+  privacy_notice_version,
+  created_at,
+  updated_at
+FROM v_pre_registration_reconciliation
+ORDER BY source_id;

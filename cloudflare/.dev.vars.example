@@ -1,0 +1,5 @@
+# Nunca confirme .dev.vars. Use somente valores de teste no ambiente local.
+TURNSTILE_SECRET_KEY="1x0000000000000000000000000000000AA"
+DATA_HMAC_PEPPER="replace-with-at-least-32-random-bytes"
+DATA_ENCRYPTION_KEY="base64url-encoded-32-byte-key"
+RESEND_API_KEY="re_test_only"

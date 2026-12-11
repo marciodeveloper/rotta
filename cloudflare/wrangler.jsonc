@@ -1,0 +1,36 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "rotta-pre-cadastro",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-12-10",
+  "upload_source_maps": true,
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/confirmar-email/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "rotta-pre-cadastro",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "APP_ORIGIN": "http://127.0.0.1:8787",
+    "COLLECTION_ENABLED": "false",
+    "TURNSTILE_SITE_KEY": "",
+    "TURNSTILE_EXPECTED_ACTION": "pre_registration",
+    "TURNSTILE_EXPECTED_HOSTNAME": "127.0.0.1",
+    "CONFIRMATION_TTL_MINUTES": "60",
+    "DATA_HMAC_KEY_VERSION": "legacy-v2",
+    "DATA_ENCRYPTION_KEY_VERSION": "cloudflare-v1",
+    "RESEND_DAILY_LIMIT": "90",
+    "RESEND_FROM": "ROTTA <nao-responda@example.test>"
+  },
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  }
+}

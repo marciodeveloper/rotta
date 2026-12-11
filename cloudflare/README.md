@@ -1,0 +1,41 @@
+# Pré-cadastro ROTTA para Cloudflare
+
+Aplicação autônoma em Vite + TypeScript, servida por Cloudflare Workers com Static Assets e D1. A configuração versionada é deliberadamente segura: `COLLECTION_ENABLED=false`, aviso de privacidade em rascunho e nenhuma credencial real.
+
+## Demonstração local
+
+Requer Node.js 22 ou superior.
+
+```bash
+npm install
+npm run build
+npx wrangler d1 migrations apply rotta-pre-cadastro --local
+npm run preview
+```
+
+Acesse `http://127.0.0.1:8787`. A interface completa pode ser percorrida, mas o botão de envio permanece bloqueado. Para desenvolvimento apenas do frontend, use `npm run dev` e acesse `http://localhost:4173`; a configuração de fallback também falha de modo seguro.
+
+## Verificação
+
+```bash
+npm test
+npm run check
+npm audit
+```
+
+Com o preview em execução em `127.0.0.1:8787`, a homologação Chromium completa é executada por:
+
+```bash
+npx playwright install chromium
+npm run test:e2e
+```
+
+As capturas aprovadas ficam em `../docs/evidence/`. O parecer detalhado está em [`../docs/cloudflare-homologation-report.md`](../docs/cloudflare-homologation-report.md).
+
+## Segredos
+
+Copie `.dev.vars.example` para `.dev.vars` somente no ambiente local. Em uma homologação Cloudflare futura, cadastre `TURNSTILE_SECRET_KEY`, `DATA_HMAC_PEPPER`, `DATA_ENCRYPTION_KEY` e `RESEND_API_KEY` como secrets do Worker. Nunca use variáveis `VITE_*` para esses valores.
+
+Não execute comandos com `--remote`, `wrangler deploy`, alteração de DNS ou publicação durante esta etapa.
+
+O inventário funcional, a matriz de equivalência, o schema, o plano de homologação e a estratégia de reconciliação estão em [`../docs/cloudflare-pre-registration.md`](../docs/cloudflare-pre-registration.md).
