@@ -20,6 +20,7 @@ test('lista, filtra e abre detalhe administrativo com dados sintéticos', async 
       complement: null, neighborhood: null, service_area: 'Vassouras e região', marketing_opt_in: false,
     } }) });
   });
+  await page.route(`**/api/admin/pre-registrations/${registration.id}/media`, (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ data: [] }) }));
   await page.goto('/admin');
   await expect(page).toHaveTitle('Administração — ROTTA');
   await expect(page.getByRole('heading', { name: 'Pré-cadastros ROTTA' })).toBeVisible();

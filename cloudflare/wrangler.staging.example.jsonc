@@ -23,6 +23,8 @@
   "vars": {
     "APP_ORIGIN": "https://rotta-prelaunch-staging.SUBDOMINIO.workers.dev",
     "COLLECTION_ENABLED": "false",
+    "CEP_LOOKUP_ENABLED": "true",
+    "MEDIA_UPLOAD_ENABLED": "false",
     "TURNSTILE_SITE_KEY": "",
     "TURNSTILE_EXPECTED_ACTION": "pre_registration",
     "TURNSTILE_EXPECTED_HOSTNAME": "rotta-prelaunch-staging.SUBDOMINIO.workers.dev",

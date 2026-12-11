@@ -1,6 +1,8 @@
 import './styles.css';
 import { fieldsForStep, validatePreRegistration, type PreRegistrationInput, type PublicConfig, type ValidationErrors } from '../shared/domain';
 import { renderAdmin } from './admin';
+import { applyDigitMask, formatBrazilianPhone, formatPostalCode } from './input-masks';
+import { installMediaUploads } from './media-upload';
 
 const brandLockup = new URL('../../../assets/brand/rotta-lockup.svg', import.meta.url).href;
 const brandMark = new URL('../../../assets/brand/rotta-mark.svg', import.meta.url).href;
@@ -11,6 +13,8 @@ document.querySelectorAll<HTMLImageElement>('[data-brand-mark]').forEach((image)
 
 const fallbackConfig: PublicConfig = {
   registrationOpen: false,
+  cepLookupEnabled: false,
+  mediaUploadEnabled: false,
   blockedReason: 'privacy_not_approved',
   turnstileSiteKey: null,
   turnstileAction: 'pre_registration',
@@ -97,7 +101,7 @@ const renderForm = (config: PublicConfig): void => {
             <div class="field-grid">
               <label class="field field-wide" data-field-container="responsible_name"><span>Nome do responsável</span><input id="field-responsible_name" name="responsible_name" maxlength="160" autocomplete="name" required></label>
               ${inputTemplate('email', 'E-mail', 'type="email" maxlength="254" autocomplete="email" required')}
-              ${inputTemplate('phone', 'Telefone / WhatsApp', 'inputmode="tel" autocomplete="tel" placeholder="(24) 99999-9999" required')}
+              <label class="field" data-field-container="phone"><span>Telefone / WhatsApp</span><input id="field-phone" name="phone" inputmode="numeric" autocomplete="tel" placeholder="(24) 99999-9999" maxlength="15" required aria-describedby="phone-help"><small id="phone-help">Digite apenas os números; a formatação é automática.</small></label>
               ${inputTemplate('website', 'Website <i>opcional</i>', 'type="url" placeholder="https://" maxlength="500"')}
               ${inputTemplate('instagram', 'Instagram <i>opcional</i>', 'placeholder="@seuperfil" maxlength="31"')}
             </div>
@@ -110,7 +114,7 @@ const renderForm = (config: PublicConfig): void => {
               <label><input type="radio" name="address_mode" value="service_area"><span><strong>Área de atendimento</strong><small>Sem ponto físico público</small></span></label>
             </fieldset>
             <div data-public-address>
-              <div class="cep-row">${inputTemplate('postal_code', 'CEP', 'inputmode="numeric" autocomplete="postal-code" maxlength="9"')}<button class="button button-secondary" type="button" data-cep-button>Buscar CEP</button><span class="cep-status" data-cep-status role="status" aria-live="polite"></span></div>
+              <div class="cep-row">${inputTemplate('postal_code', 'CEP', 'inputmode="numeric" autocomplete="postal-code" maxlength="9"')}<button class="button button-secondary" type="button" data-cep-button ${config.cepLookupEnabled ? '' : 'disabled'}>Buscar CEP</button><span class="cep-status" data-cep-status role="status" aria-live="polite">${config.cepLookupEnabled ? '' : 'Consulta automática indisponível; preencha manualmente.'}</span></div>
               <div class="field-grid">
                 <label class="field field-wide" data-field-container="street"><span>Logradouro</span><input id="field-street" name="street" maxlength="180" data-address-field="street"></label>
                 ${inputTemplate('street_number', 'Número', 'maxlength="30"')}
@@ -129,9 +133,11 @@ const renderForm = (config: PublicConfig): void => {
             <div class="step-actions"><button class="button button-secondary" type="button" data-previous>Voltar</button><button class="button button-primary" type="button" data-next>Revisar <span>→</span></button></div>
           </section>
           <section class="form-step" data-step="4" aria-labelledby="step-4-title" hidden>
-            <div class="step-heading"><span>04 / 04</span><h3 id="step-4-title" tabindex="-1">Privacidade e envio</h3></div>
-            <div class="review-note"><strong>Antes de enviar</strong><p>Confirme os dados nas etapas anteriores. Após o envio, mandaremos um link de confirmação ao e-mail informado.</p></div>
-            <div class="media-disabled"><strong>Imagens do negócio</strong><p>Upload de fotos permanece desabilitado nesta primeira entrega Cloudflare. Nenhum arquivo será aceito pela API.</p></div>
+            <div class="step-heading"><span>04 / 04</span><h3 id="step-4-title" tabindex="-1">Revisão e privacidade</h3></div>
+            <div class="review-note"><strong>Revise antes de enviar</strong><p>Confira cada seção. Após o envio, mandaremos um link de confirmação ao e-mail informado.</p></div>
+            <div class="review-grid" data-review-summary aria-live="polite"></div>
+            ${config.mediaUploadEnabled ? `<section class="media-uploader" aria-labelledby="media-title"><h4 id="media-title">Imagens do negócio <small>opcionais</small></h4><p>JPEG, PNG ou WebP, até 5 MB por imagem. Metadados sensíveis não são aceitos.</p><div class="media-inputs"><label class="button button-secondary">Adicionar logomarca<input type="file" accept="image/jpeg,image/png,image/webp" data-media-input="logo"></label><label class="button button-secondary">Adicionar capa<input type="file" accept="image/jpeg,image/png,image/webp" data-media-input="cover"></label><label class="button button-secondary">Adicionar galeria<input type="file" accept="image/jpeg,image/png,image/webp" multiple data-media-input="gallery"></label></div><div class="alert alert-error" data-media-error role="alert" hidden></div><div class="media-preview-grid" data-media-preview></div></section>` : `<div class="media-disabled"><strong>Imagens do negócio</strong><p>Upload preparado, mas desabilitado até a homologação do bucket R2 privado. Nenhum arquivo será aceito agora.</p></div>`}
+            <h4 class="privacy-heading">Privacidade e consentimento</h4>
             <article class="privacy-card" tabindex="0" aria-label="Aviso de privacidade"><span data-privacy-version></span><h4 data-privacy-title></h4><p data-privacy-content></p><dl><div><dt>Finalidade</dt><dd data-privacy-purpose></dd></div><div><dt>Controlador</dt><dd data-privacy-controller></dd></div><div><dt>Contato</dt><dd data-privacy-contact></dd></div><div><dt>Base legal e retenção</dt><dd data-privacy-legal></dd></div></dl></article>
             <div data-field-container="privacy_accepted"><label class="check-field"><input id="field-privacy_accepted" type="checkbox" name="privacy_accepted" value="1" required><span>Li e aceito o aviso de privacidade apresentado.</span></label></div>
             <label class="check-field"><input type="checkbox" name="marketing_opt_in" value="1"><span>Quero receber novidades da ROTTA. <small>Opcional e desmarcado por padrão.</small></span></label>
@@ -173,6 +179,21 @@ const formValues = (form: HTMLFormElement): PreRegistrationInput => {
   };
 };
 
+const renderReviewSummary = (form: HTMLFormElement): void => {
+  const target = form.querySelector<HTMLElement>('[data-review-summary]');
+  if (!target) return;
+  const values = formValues(form);
+  const address = values.address_mode === 'public_address'
+    ? [values.street, values.street_number, values.complement, values.neighborhood, values.city, values.state, values.postal_code].filter(Boolean).join(', ')
+    : `${values.city} / ${values.state} — ${values.service_area ?? ''}`;
+  const section = (title: string, step: number, rows: Array<[string, string]>): string => `<article class="review-card"><header><h4>${title}</h4><button class="review-edit" type="button" data-edit-step="${step}" aria-label="Editar ${title}">Editar</button></header><dl>${rows.map(([label, value]) => `<div><dt>${label}</dt><dd>${escapeHtml(value || '—')}</dd></div>`).join('')}</dl></article>`;
+  target.innerHTML = [
+    section('Identificação', 1, [['Tipo', values.applicant_type === 'company' ? 'Empresa' : 'Profissional'], ['Documento', values.document], ['Nome', values.business_name], ['Categoria', values.category], ['Descrição', values.short_description]]),
+    section('Contato', 2, [['Responsável', values.responsible_name], ['E-mail', values.email], ['Telefone', values.phone], ['Website', values.website ?? ''], ['Instagram', values.instagram ?? '']]),
+    section('Atendimento', 3, [['Modo', values.address_mode === 'public_address' ? 'Endereço público' : 'Área de atendimento'], ['Local', address]]),
+  ].join('');
+};
+
 const installForm = (config: PublicConfig): void => {
   const form = document.querySelector<HTMLFormElement>('[data-registration-form]');
   if (!form) return;
@@ -189,6 +210,7 @@ const installForm = (config: PublicConfig): void => {
       item.classList.toggle('is-active', position === step);
       item.classList.toggle('is-complete', position < step);
     });
+    if (step === 4) renderReviewSummary(form);
     if (focusHeading) document.querySelector<HTMLElement>(`[data-step="${step}"] h3`)?.focus();
   };
   const clearErrors = (): void => {
@@ -219,8 +241,12 @@ const installForm = (config: PublicConfig): void => {
     clearErrors(); return true;
   };
 
-  document.querySelectorAll('[data-next]').forEach((button) => button.addEventListener('click', () => { if (validateStep()) showStep(step + 1); }));
-  document.querySelectorAll('[data-previous]').forEach((button) => button.addEventListener('click', () => { clearErrors(); showStep(step - 1); }));
+  form.querySelectorAll('[data-next]').forEach((button) => button.addEventListener('click', () => { if (validateStep()) showStep(step + 1); }));
+  form.querySelectorAll('[data-previous]').forEach((button) => button.addEventListener('click', () => { clearErrors(); showStep(step - 1); }));
+  form.addEventListener('click', (event) => {
+    const edit = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-edit-step]');
+    if (edit) { clearErrors(); showStep(Number(edit.dataset.editStep)); }
+  });
   form.addEventListener('change', (event) => {
     const target = event.target as HTMLInputElement;
     if (target.name === 'applicant_type') document.querySelector('[data-document-label]')!.textContent = target.value === 'professional' ? 'CPF' : 'CNPJ';
@@ -233,7 +259,21 @@ const installForm = (config: PublicConfig): void => {
       serviceBlock.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input,textarea').forEach((field) => { field.disabled = !service; });
     }
   });
-  document.querySelector('[data-cep-button]')?.addEventListener('click', () => lookupCep(form));
+  const phone = form.querySelector<HTMLInputElement>('[name="phone"]');
+  phone?.addEventListener('input', () => applyDigitMask(phone, formatBrazilianPhone));
+  const postalCode = form.querySelector<HTMLInputElement>('[name="postal_code"]');
+  postalCode?.addEventListener('input', () => {
+    applyDigitMask(postalCode, formatPostalCode);
+    const digits = postalCode.value.replace(/\D/g, '');
+    if (config.cepLookupEnabled && digits.length === 8 && postalCode.dataset.lastLookup !== digits) {
+      postalCode.dataset.lastLookup = digits;
+      void lookupCep(form);
+    }
+  });
+  form.querySelectorAll<HTMLInputElement>('[data-address-field]').forEach((field) => field.addEventListener('input', (event) => {
+    if ((event as InputEvent).isTrusted) { field.dataset.userEdited = 'true'; delete field.dataset.cepFilled; }
+  }));
+  form.querySelector('[data-cep-button]')?.addEventListener('click', () => lookupCep(form));
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (submitting || !config.registrationOpen || !validateStep()) return;
@@ -263,27 +303,36 @@ const installForm = (config: PublicConfig): void => {
     }
   });
   showStep(1, false);
+  if (config.mediaUploadEnabled) installMediaUploads(form);
   if (config.registrationOpen && config.turnstileSiteKey) installTurnstile(config);
 };
 
 const lookupCep = async (form: HTMLFormElement): Promise<void> => {
   const input = form.querySelector<HTMLInputElement>('[name="postal_code"]:not(:disabled)');
   const status = document.querySelector<HTMLElement>('[data-cep-status]');
+  const button = form.querySelector<HTMLButtonElement>('[data-cep-button]');
   const postalCode = input?.value.replace(/\D/g, '') ?? '';
   if (postalCode.length !== 8) { if (status) status.textContent = 'Informe um CEP com 8 dígitos.'; return; }
-  if (status) status.textContent = 'Buscando…';
+  if (button?.dataset.loading === 'true') return;
+  if (button) { button.dataset.loading = 'true'; button.disabled = true; button.textContent = 'Buscando…'; }
+  if (status) status.textContent = 'Consultando CEP…';
   try {
     const response = await fetch(`/api/cep?postal_code=${encodeURIComponent(postalCode)}`, { headers: { Accept: 'application/json' } });
     const payload = await response.json() as { data?: Record<string, string>; message?: string };
     if (!response.ok || !payload.data) throw new Error(payload.message);
     (['street', 'neighborhood', 'city', 'state'] as const).forEach((field) => {
       const element = form.querySelector<HTMLInputElement>(`[data-address-field="${field}"]`);
-      if (element) element.value = payload.data?.[field] ?? '';
+      const nextValue = payload.data?.[field] ?? '';
+      if (element && nextValue && (!element.value || element.dataset.cepFilled === 'true') && element.dataset.userEdited !== 'true') {
+        element.value = nextValue; element.dataset.cepFilled = 'true';
+      }
     });
     if (input) input.value = `${postalCode.slice(0, 5)}-${postalCode.slice(5)}`;
     if (status) status.textContent = 'Endereço preenchido. Revise antes de continuar.';
   } catch (error) {
     if (status) status.textContent = error instanceof Error && error.message ? error.message : 'Não foi possível consultar o CEP. Preencha manualmente.';
+  } finally {
+    if (button) { delete button.dataset.loading; button.disabled = false; button.textContent = 'Buscar CEP'; }
   }
 };
 

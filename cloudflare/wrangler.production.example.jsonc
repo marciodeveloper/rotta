@@ -26,6 +26,8 @@
   "vars": {
     "APP_ORIGIN": "https://rotta.serradev.com",
     "COLLECTION_ENABLED": "false",
+    "CEP_LOOKUP_ENABLED": "false",
+    "MEDIA_UPLOAD_ENABLED": "false",
     "TURNSTILE_SITE_KEY": "SUBSTITUIR_PELO_SITE_KEY_DE_PRODUCAO",
     "TURNSTILE_EXPECTED_ACTION": "pre_registration",
     "TURNSTILE_EXPECTED_HOSTNAME": "rotta.serradev.com",

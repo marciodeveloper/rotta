@@ -21,6 +21,7 @@ const base64UrlToBytes = (value: string): Uint8Array<ArrayBuffer> => {
 const toHex = (buffer: ArrayBuffer): string => [...new Uint8Array(buffer)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 
 export const sha256 = async (value: string): Promise<string> => toHex(await crypto.subtle.digest('SHA-256', encoder.encode(value)));
+export const sha256Bytes = async (value: Uint8Array<ArrayBuffer>): Promise<string> => toHex(await crypto.subtle.digest('SHA-256', value));
 
 const importHmacKey = (pepper: string): Promise<CryptoKey> => {
   if (pepper.length < 32) throw new Error('DATA_HMAC_PEPPER must contain at least 32 characters.');

@@ -2,6 +2,8 @@
 
 Aplicação autônoma em Vite + TypeScript, servida por Cloudflare Workers com Static Assets e D1. A configuração versionada é deliberadamente segura: `COLLECTION_ENABLED=false`, aviso de privacidade em rascunho e nenhuma credencial real.
 
+`CEP_LOOKUP_ENABLED` controla a consulta de CEP independentemente da coleta; o staging pode usá-la de forma privada enquanto o POST permanece bloqueado. `MEDIA_UPLOAD_ENABLED=false` mantém o suporte R2 fechado até existir bucket privado e a migration de mídia ser homologada. O desenho e a retenção estão em [`../docs/cloudflare-private-media.md`](../docs/cloudflare-private-media.md).
+
 ## Administração mínima
 
 - Interface: `/admin`.

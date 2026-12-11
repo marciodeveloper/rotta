@@ -3,6 +3,9 @@ export interface Env {
   ASSETS: Fetcher;
   APP_ORIGIN: string;
   COLLECTION_ENABLED: string;
+  CEP_LOOKUP_ENABLED?: string;
+  MEDIA_UPLOAD_ENABLED?: string;
+  MEDIA_BUCKET?: R2Bucket;
   TURNSTILE_SITE_KEY: string;
   TURNSTILE_SECRET_KEY: string;
   TURNSTILE_EXPECTED_ACTION: string;

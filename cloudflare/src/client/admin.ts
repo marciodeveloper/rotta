@@ -36,6 +36,8 @@ interface ListResponse {
   pagination: { page: number; per_page: number; total: number; total_pages: number };
 }
 
+interface AdminMedia { id: string; kind: 'logo' | 'cover' | 'gallery'; position: number; content_type: string; byte_size: number }
+
 const escapeHtml = (value: unknown): string => String(value ?? '').replace(/[&<>'"]/g, (character) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;',
 }[character] ?? character));
@@ -110,9 +112,13 @@ export const renderAdmin = (main: HTMLElement): void => {
   const openDetail = async (id: string): Promise<void> => {
     hideError(); detailContent.innerHTML = '<p>Carregando detalhes…</p>'; dialog.showModal();
     try {
-      const response = await fetch(`/api/admin/pre-registrations/${encodeURIComponent(id)}`, { headers: { Accept: 'application/json' }, credentials: 'same-origin' });
+      const [response, mediaResponse] = await Promise.all([
+        fetch(`/api/admin/pre-registrations/${encodeURIComponent(id)}`, { headers: { Accept: 'application/json' }, credentials: 'same-origin' }),
+        fetch(`/api/admin/pre-registrations/${encodeURIComponent(id)}/media`, { headers: { Accept: 'application/json' }, credentials: 'same-origin' }),
+      ]);
       const payload = await response.json() as { data?: AdminDetail; message?: string };
       if (!response.ok || !payload.data) throw new Error(payload.message ?? 'Detalhe indisponível.');
+      const mediaPayload = mediaResponse.ok ? await mediaResponse.json() as { data?: AdminMedia[] } : { data: [] };
       const item = payload.data;
       const address = item.address_mode === 'public_address'
         ? [item.street, item.street_number, item.complement, item.neighborhood, item.city, item.state, item.postal_code].filter(Boolean).join(', ')
@@ -125,7 +131,8 @@ export const renderAdmin = (main: HTMLElement): void => {
           <div><dt>Categoria</dt><dd>${escapeHtml(item.category)}</dd></div><div><dt>Localização</dt><dd>${escapeHtml(address)}</dd></div>
           <div><dt>Website</dt><dd>${escapeHtml(item.website ?? '—')}</dd></div><div><dt>Instagram</dt><dd>${escapeHtml(item.instagram ?? '—')}</dd></div>
           <div><dt>Marketing</dt><dd>${item.marketing_opt_in ? 'Aceito' : 'Não aceito'}</dd></div><div><dt>Aviso</dt><dd>${escapeHtml(item.privacy_notice_version)}</dd></div>
-        </dl><section class="admin-description"><h3>Descrição</h3><p>${escapeHtml(item.short_description)}</p></section>`;
+        </dl><section class="admin-description"><h3>Descrição</h3><p>${escapeHtml(item.short_description)}</p></section>
+        ${(mediaPayload.data ?? []).length ? `<section class="admin-media"><h3>Imagens privadas</h3><div>${(mediaPayload.data ?? []).map((media) => `<figure><img src="/api/admin/pre-registrations/${encodeURIComponent(id)}/media/${encodeURIComponent(media.id)}" alt="${media.kind === 'logo' ? 'Logomarca' : media.kind === 'cover' ? 'Imagem de capa' : `Imagem ${media.position + 1} da galeria`}" loading="lazy"><figcaption>${media.kind === 'logo' ? 'Logomarca' : media.kind === 'cover' ? 'Capa' : `Galeria ${media.position + 1}`}</figcaption></figure>`).join('')}</div></section>` : ''}`;
     } catch (caught) {
       detailContent.innerHTML = `<div class="alert alert-error">${escapeHtml(caught instanceof Error ? caught.message : 'Detalhe indisponível.')}</div>`;
     }

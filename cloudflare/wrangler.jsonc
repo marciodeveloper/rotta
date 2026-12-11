@@ -21,6 +21,8 @@
   "vars": {
     "APP_ORIGIN": "http://127.0.0.1:8787",
     "COLLECTION_ENABLED": "false",
+    "CEP_LOOKUP_ENABLED": "false",
+    "MEDIA_UPLOAD_ENABLED": "false",
     "TURNSTILE_SITE_KEY": "",
     "TURNSTILE_EXPECTED_ACTION": "pre_registration",
     "TURNSTILE_EXPECTED_HOSTNAME": "127.0.0.1",

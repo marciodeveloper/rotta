@@ -4,6 +4,7 @@ import { decryptString } from '../src/worker/crypto';
 import { deliverOutboxMessage } from '../src/worker/email';
 import { testHandlers } from '../src/worker';
 import { handleAdminDetail, handleAdminList } from '../src/worker/admin';
+import { handleAdminMediaList, handleCreateMediaSession, handleMediaUpload } from '../src/worker/media';
 import type { Env } from '../src/worker/types';
 
 const origin = 'https://example.test';
@@ -75,6 +76,8 @@ beforeAll(async () => {
 beforeEach(async () => {
   vi.unstubAllGlobals();
   await env.DB.batch([
+    env.DB.prepare('DELETE FROM pre_registration_media'),
+    env.DB.prepare('DELETE FROM media_upload_sessions'),
     env.DB.prepare('DELETE FROM email_outbox_messages'),
     env.DB.prepare('DELETE FROM email_confirmation_tokens'),
     env.DB.prepare('DELETE FROM pre_registration_status_histories'),
@@ -94,6 +97,48 @@ afterAll(async () => {
 });
 
 describe('D1 critical flows', () => {
+  it('uploads private media separately and attaches it atomically to the registration', async () => {
+    const objects = new Map<string, Uint8Array>();
+    const bucket = {
+      put: async (key: string, value: Uint8Array) => { objects.set(key, value.slice()); return {} as R2Object; },
+      delete: async (key: string) => { objects.delete(key); },
+    } as unknown as R2Bucket;
+    const mediaEnv = { ...env, MEDIA_UPLOAD_ENABLED: 'true', MEDIA_BUCKET: bucket };
+    const headers = { Origin: origin, 'Sec-Fetch-Site': 'same-origin', 'CF-Connecting-IP': '192.0.2.90' };
+    const session = await handleCreateMediaSession(new Request(`${origin}/api/media/session`, { method: 'POST', headers }), mediaEnv);
+    expect(session.status).toBe(201);
+    const cookie = session.headers.get('Set-Cookie')?.split(';')[0] ?? '';
+    expect(cookie).toContain('rotta_media_session=');
+    const binary = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (character) => character.charCodeAt(0));
+    const invalidSlot = await handleMediaUpload(new Request(`${origin}/api/media/uploads?kind=gallery&position=6`, {
+      method: 'PUT', headers: { ...headers, Cookie: cookie }, body: binary,
+    }), mediaEnv);
+    expect(invalidSlot.status).toBe(422);
+    const invalidContent = await handleMediaUpload(new Request(`${origin}/api/media/uploads?kind=gallery&position=1`, {
+      method: 'PUT', headers: { ...headers, Cookie: cookie }, body: '<svg onload="alert(1)"></svg>',
+    }), mediaEnv);
+    expect(invalidContent.status).toBe(422);
+    const uploaded = await handleMediaUpload(new Request(`${origin}/api/media/uploads?kind=logo&position=0`, {
+      method: 'PUT', headers: { ...headers, Cookie: cookie, 'Content-Type': 'image/jpeg' }, body: binary,
+    }), mediaEnv);
+    expect(uploaded.status).toBe(201);
+    expect(objects.size).toBe(1);
+
+    const registrationRequest = createRequest(payload(), crypto.randomUUID(), '192.0.2.91');
+    registrationRequest.headers.set('Cookie', cookie);
+    expect((await testHandlers.handleCreate(registrationRequest, mediaEnv, context().execution, async () => true)).status).toBe(202);
+    const row = await env.DB.prepare("SELECT pre_registration_id, status, content_type FROM pre_registration_media LIMIT 1").first<{ pre_registration_id: string; status: string; content_type: string }>();
+    expect(row).toMatchObject({ status: 'attached', content_type: 'image/png' });
+    expect(row?.pre_registration_id).toMatch(/^[0-9a-f-]{36}$/);
+
+    const adminEnv = { ...mediaEnv, STAGING_AUTH_ENABLED: 'true', STAGING_AUTH_USERNAME: 'rotta-hml', STAGING_AUTH_PASSWORD: 'admin-test-password', ADMIN_AUTH_MODE: 'staging_basic' };
+    const mediaList = await handleAdminMediaList(new Request(`${origin}/api/admin/pre-registrations/${row?.pre_registration_id}/media`, {
+      headers: { Authorization: `Basic ${btoa('rotta-hml:admin-test-password')}` },
+    }), adminEnv, row!.pre_registration_id);
+    expect(mediaList.status).toBe(200);
+    expect(await mediaList.json()).toMatchObject({ data: [{ kind: 'logo', content_type: 'image/png' }] });
+  });
+
   it('completes synthetic registration, mocked email, confirmation and protected admin listing', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);

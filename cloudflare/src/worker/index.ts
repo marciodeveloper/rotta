@@ -3,6 +3,7 @@ import { decryptString, encryptString, randomToken, sensitiveHashes, sha256 } fr
 import { deliverOutboxMessage, dispatchPendingOutbox } from './email';
 import { verifyTurnstile } from './turnstile';
 import { authorizeAdmin, handleAdminDetail, handleAdminList } from './admin';
+import { cleanupOrphanedMedia, handleAdminMediaList, handleAdminMediaObject, handleCreateMediaSession, handleMediaDelete, handleMediaUpload, resolveMediaAttachment } from './media';
 import type { Env, PrivacyNoticeRow } from './types';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
@@ -12,7 +13,7 @@ const securityHeaders = (response: Response): Response => {
   secured.headers.set('X-Frame-Options', 'DENY');
   secured.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   secured.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-  secured.headers.set('Content-Security-Policy', "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com https://fonts.googleapis.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  secured.headers.set('Content-Security-Policy', "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; frame-src https://challenges.cloudflare.com; connect-src 'self' https://challenges.cloudflare.com https://fonts.googleapis.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
   return secured;
 };
 const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
@@ -55,6 +56,21 @@ const hasTrustedOrigin = (request: Request, env: Env): boolean => {
   }
 };
 
+const hasTrustedGetOrigin = (request: Request, env: Env): boolean => {
+  const fetchSite = request.headers.get('Sec-Fetch-Site');
+  if (fetchSite === 'cross-site') return false;
+  const expected = new URL(env.APP_ORIGIN).origin;
+  const origin = request.headers.get('Origin');
+  if (origin) {
+    try { return new URL(origin).origin === expected; } catch { return false; }
+  }
+  const referer = request.headers.get('Referer');
+  if (referer) {
+    try { return new URL(referer).origin === expected; } catch { return false; }
+  }
+  return fetchSite === 'same-origin';
+};
+
 const noticeToPublic = (notice: PrivacyNoticeRow): PrivacyNoticePublic => ({
   version: notice.version, title: notice.title, content: notice.content, controllerName: notice.controller_name,
   contactEmail: notice.contact_email, purpose: notice.purpose, legalBasis: notice.legal_basis,
@@ -71,7 +87,16 @@ const handleConfig = async (env: Env): Promise<Response> => {
   const collectionEnabled = env.COLLECTION_ENABLED === 'true';
   const registrationOpen = collectionEnabled && Boolean(published) && Boolean(env.TURNSTILE_SITE_KEY) && Boolean(env.TURNSTILE_SECRET_KEY);
   const blockedReason = registrationOpen ? null : !collectionEnabled ? 'collection_disabled' : !published ? 'privacy_not_approved' : 'turnstile_unconfigured';
-  return json({ registrationOpen, blockedReason, turnstileSiteKey: registrationOpen ? env.TURNSTILE_SITE_KEY : null, turnstileAction: env.TURNSTILE_EXPECTED_ACTION, categories: CATEGORIES, privacyNotice: noticeToPublic(notice) });
+  return json({
+    registrationOpen,
+    cepLookupEnabled: env.CEP_LOOKUP_ENABLED === 'true',
+    mediaUploadEnabled: registrationOpen && env.MEDIA_UPLOAD_ENABLED === 'true' && Boolean(env.MEDIA_BUCKET),
+    blockedReason,
+    turnstileSiteKey: registrationOpen ? env.TURNSTILE_SITE_KEY : null,
+    turnstileAction: env.TURNSTILE_EXPECTED_ACTION,
+    categories: CATEGORIES,
+    privacyNotice: noticeToPublic(notice),
+  });
 };
 
 const requireCollectionOpen = async (env: Env): Promise<PrivacyNoticeRow | Response> => {
@@ -161,6 +186,8 @@ const handleCreate = async (request: Request, env: Env, context: ExecutionContex
   const tokenId = crypto.randomUUID();
   const outboxId = crypto.randomUUID();
   const token = randomToken();
+  const mediaStatements = await resolveMediaAttachment(request, env, registrationId);
+  if (mediaStatements instanceof Response) return mediaStatements;
   const tokenHash = await sha256(token);
   const ttl = Math.max(10, Math.min(1440, Number(env.CONFIRMATION_TTL_MINUTES) || 60));
   const encryptionKey = env.DATA_ENCRYPTION_KEY;
@@ -179,6 +206,7 @@ const handleCreate = async (request: Request, env: Env, context: ExecutionContex
       env.DB.prepare("INSERT INTO email_confirmation_tokens (id, pre_registration_id, token_hash, expires_at, is_active) VALUES (?1,?2,?3,datetime(CURRENT_TIMESTAMP, ?4),1)").bind(tokenId, registrationId, tokenHash, `+${ttl} minutes`),
       env.DB.prepare("INSERT INTO email_outbox_messages (id, pre_registration_id, email_confirmation_token_id, email_encrypted, business_name, confirmation_token_encrypted, status, available_at) VALUES (?1,?2,?3,?4,?5,?6,'pending',CURRENT_TIMESTAMP)").bind(outboxId, registrationId, tokenId, emailEncrypted, input.business_name.trim(), tokenEncrypted),
       env.DB.prepare("INSERT INTO idempotency_keys (key_hash, response_status, expires_at, payload_hash) VALUES (?1,202,datetime(CURRENT_TIMESTAMP, '+24 hours'),?2)").bind(idempotencyHash, payloadHash),
+      ...mediaStatements,
     ]);
   } catch {
     const racedKey = await env.DB.prepare('SELECT payload_hash FROM idempotency_keys WHERE key_hash = ?1 AND expires_at > CURRENT_TIMESTAMP').bind(idempotencyHash).first<{ payload_hash: string | null }>();
@@ -234,9 +262,8 @@ const handleResend = async (request: Request, env: Env, context: ExecutionContex
 };
 
 const handleCep = async (request: Request, env: Env): Promise<Response> => {
-  const gate = await requireCollectionOpen(env);
-  if (gate instanceof Response) return gate;
-  if (!hasTrustedOrigin(request, env)) return json({ message: 'Origem da requisição não permitida.' }, 403);
+  if (env.CEP_LOOKUP_ENABLED !== 'true' || !env.DATA_HMAC_PEPPER) return json({ message: 'Consulta de CEP indisponível. Preencha o endereço manualmente.' }, 503);
+  if (!hasTrustedGetOrigin(request, env)) return json({ message: 'Origem da requisição não permitida.' }, 403);
   if (!await consumeRateLimit(request, env, 'cep', 20, 15)) return json({ message: 'Tente novamente mais tarde.' }, 429);
   const postalCode = new URL(request.url).searchParams.get('postal_code')?.replace(/\D/g, '') ?? '';
   if (!/^\d{8}$/.test(postalCode)) return json({ message: 'Informe um CEP com oito dígitos.' }, 422);
@@ -253,6 +280,10 @@ const handleCep = async (request: Request, env: Env): Promise<Response> => {
 const route = async (request: Request, env: Env, context: ExecutionContext): Promise<Response> => {
   const url = new URL(request.url);
   if (request.method === 'GET' && url.pathname === '/api/admin/pre-registrations') return handleAdminList(request, env);
+  const adminMediaObject = url.pathname.match(/^\/api\/admin\/pre-registrations\/([0-9a-f-]{36})\/media\/([0-9a-f-]{36})$/i);
+  if (request.method === 'GET' && adminMediaObject?.[1] && adminMediaObject[2]) return handleAdminMediaObject(request, env, adminMediaObject[1], adminMediaObject[2]);
+  const adminMediaList = url.pathname.match(/^\/api\/admin\/pre-registrations\/([0-9a-f-]{36})\/media$/i);
+  if (request.method === 'GET' && adminMediaList?.[1]) return handleAdminMediaList(request, env, adminMediaList[1]);
   const adminDetail = url.pathname.match(/^\/api\/admin\/pre-registrations\/([0-9a-f-]{36})$/i);
   if (request.method === 'GET' && adminDetail?.[1]) return handleAdminDetail(request, env, adminDetail[1]);
   if (request.method === 'GET' && (url.pathname === '/admin' || url.pathname === '/admin/')) {
@@ -264,6 +295,10 @@ const route = async (request: Request, env: Env, context: ExecutionContext): Pro
   }
   if (request.method === 'GET' && url.pathname === '/api/config') return handleConfig(env);
   if (request.method === 'GET' && url.pathname === '/api/cep') return handleCep(request, env);
+  if (request.method === 'POST' && url.pathname === '/api/media/session') return handleCreateMediaSession(request, env);
+  if (request.method === 'PUT' && url.pathname === '/api/media/uploads') return handleMediaUpload(request, env);
+  const mediaDelete = url.pathname.match(/^\/api\/media\/uploads\/([0-9a-f-]{36})$/i);
+  if (request.method === 'DELETE' && mediaDelete?.[1]) return handleMediaDelete(request, env, mediaDelete[1]);
   if (request.method === 'POST' && url.pathname === '/api/pre-registrations') return handleCreate(request, env, context);
   if (request.method === 'POST' && url.pathname === '/api/pre-registrations/resend') return handleResend(request, env, context);
   const confirmation = url.pathname.match(/^\/api\/confirm-email\/([A-Za-z0-9_-]{43})$/);
@@ -281,6 +316,7 @@ const runScheduled = (env: Env, context: ExecutionContext): void => {
   // Fechar a coleta suspende envios, mas não a remoção segura de registros
   // operacionais expirados que não contêm os dados do pré-cadastro.
   if (env.COLLECTION_ENABLED === 'true') context.waitUntil(dispatchPendingOutbox(env));
+  if (env.MEDIA_BUCKET) context.waitUntil(cleanupOrphanedMedia(env));
   context.waitUntil(env.DB.prepare('DELETE FROM rate_limits WHERE expires_at < CURRENT_TIMESTAMP').run().then(() => undefined));
   context.waitUntil(env.DB.prepare('DELETE FROM idempotency_keys WHERE expires_at < CURRENT_TIMESTAMP').run().then(() => undefined));
   context.waitUntil(env.DB.prepare("DELETE FROM resend_daily_quotas WHERE quota_day < date('now', '-7 days')").run().then(() => undefined));

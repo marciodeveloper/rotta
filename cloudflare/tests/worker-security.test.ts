@@ -140,9 +140,54 @@ describe('public collection gate', () => {
     expect(batchCalls).toBe(1);
   });
 
-  it('keeps the CEP proxy closed without collection approval', async () => {
+  it('keeps the CEP proxy closed when its independent feature flag is disabled', async () => {
     const response = await worker.fetch(new Request('https://example.test/api/cep?postal_code=27700000'), closedEnv, context);
     expect(response.status).toBe(503);
+  });
+
+  it('allows same-origin CEP GET without Origin while collection remains closed', async () => {
+    const cepEnv = {
+      ...closedEnv, APP_ORIGIN: 'https://example.test', CEP_LOOKUP_ENABLED: 'true', DATA_HMAC_PEPPER: 'test-pepper-with-at-least-thirty-two-characters',
+      DB: { prepare: () => ({ bind: () => ({ first: () => Promise.resolve({ request_count: 1 }) }) }) } as unknown as D1Database,
+    };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ logradouro: 'Rua de Teste', bairro: 'Centro', localidade: 'Vassouras', uf: 'RJ' }), { headers: { 'Content-Type': 'application/json' } })));
+    try {
+      const response = await testHandlers.handleCep(new Request('https://example.test/api/cep?postal_code=27700000', {
+        headers: { 'Sec-Fetch-Site': 'same-origin', Referer: 'https://example.test/' },
+      }), cepEnv);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ data: { postal_code: '27700000', city: 'Vassouras', state: 'RJ' } });
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('rejects cross-site CEP calls before D1 and handles provider timeout', async () => {
+    const base = { ...closedEnv, APP_ORIGIN: 'https://example.test', CEP_LOOKUP_ENABLED: 'true', DATA_HMAC_PEPPER: 'test-pepper-with-at-least-thirty-two-characters' };
+    const crossSite = await testHandlers.handleCep(new Request('https://example.test/api/cep?postal_code=27700000', {
+      headers: { Origin: 'https://attacker.invalid', 'Sec-Fetch-Site': 'cross-site' },
+    }), base);
+    expect(crossSite.status).toBe(403);
+
+    const timeoutEnv = { ...base, DB: { prepare: () => ({ bind: () => ({ first: () => Promise.resolve({ request_count: 1 }) }) }) } as unknown as D1Database };
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new DOMException('Timeout', 'TimeoutError')));
+    try {
+      const timedOut = await testHandlers.handleCep(new Request('https://example.test/api/cep?postal_code=27700000', {
+        headers: { 'Sec-Fetch-Site': 'same-origin' },
+      }), timeoutEnv);
+      expect(timedOut.status).toBe(503);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('returns a manual-entry response for a nonexistent CEP', async () => {
+    const cepEnv = {
+      ...closedEnv, APP_ORIGIN: 'https://example.test', CEP_LOOKUP_ENABLED: 'true', DATA_HMAC_PEPPER: 'test-pepper-with-at-least-thirty-two-characters',
+      DB: { prepare: () => ({ bind: () => ({ first: () => Promise.resolve({ request_count: 1 }) }) }) } as unknown as D1Database,
+    };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ erro: true }), { headers: { 'Content-Type': 'application/json' } })));
+    try {
+      const response = await testHandlers.handleCep(new Request('https://example.test/api/cep?postal_code=00000000', { headers: { 'Sec-Fetch-Site': 'same-origin' } }), cepEnv);
+      expect(response.status).toBe(404);
+      expect(await response.json()).toMatchObject({ message: expect.stringContaining('preenchimento manual') });
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it('keeps confirmation updates closed when collection is disabled', async () => {
