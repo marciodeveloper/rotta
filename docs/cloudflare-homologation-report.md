@@ -10,6 +10,14 @@ Escopo: somente `cloudflare/` e documentação da adaptação; nenhum deploy, co
 
 A implementação local corrigida atende ao contrato funcional e às travas de segurança auditáveis sem infraestrutura remota. A coleta versionada continua fechada (`COLLECTION_ENABLED=false`), o único aviso local é `draft`, não existem pré-cadastros no D1 local e nenhuma mensagem real foi enviada. A abertura pública continua condicionada à aprovação jurídica, à configuração isolada dos recursos de homologação e a evidências do runtime Cloudflare/integrações reais.
 
+## Tentativa de homologação remota — 11/12/2026
+
+**Resultado efetivo: NO-GO operacional por ausência de autenticação Cloudflare.**
+
+Após o checkpoint local `7d45fe3`, `npx wrangler whoami` respondeu `You are not authenticated`. A tentativa read-only `npx wrangler d1 list --json` foi recusada porque o ambiente não possui sessão OAuth nem `CLOUDFLARE_API_TOKEN`. Por isso não foi possível comprovar plano, inventariar Workers/D1, verificar conflito de nomes, criar recursos, configurar secrets, aplicar migrations remotas, publicar ou medir o runtime. Nenhum recurso remoto foi criado ou modificado e nenhuma conta temporária foi usada.
+
+A preparação local foi reforçada após o bloqueio: o template agora usa Worker e D1 `rotta-prelaunch-staging`, força todas as requisições — inclusive assets — a passar pelo Worker e ativa HTTP Basic de staging. A senha fica exclusivamente no secret `STAGING_AUTH_PASSWORD`; ausência do secret falha com `503`. Essa barreira é independente de DNS e pode ser substituída por Cloudflare Access depois que a conta e o plano Zero Trust forem auditados.
+
 ## Problemas comprovados e corrigidos
 
 | Severidade | Problema | Correção/evidência |
@@ -62,7 +70,7 @@ Fontes: [Workers limits](https://developers.cloudflare.com/workers/platform/limi
 
 ## Testes e evidências
 
-- Vitest: **31/31 aprovados**, em 5 arquivos.
+- Vitest: **33/33 aprovados**, em 5 arquivos.
 - Playwright Chromium: **8/8 aprovados**, desktop 1440×1000 e Pixel 7.
 - TypeScript estrito: cliente e Worker aprovados.
 - Vite production build: aprovado.
@@ -80,13 +88,14 @@ Capturas: [desktop](evidence/homologacao-desktop.png) e [mobile](evidence/homolo
 
 O arquivo `cloudflare/wrangler.staging.example.jsonc` descreve, sem provisionar:
 
-1. Worker exclusivo `rotta-pre-cadastro-hml`, apenas em endereço temporário `workers.dev`, sem rota/DNS de produção;
-2. D1 exclusivo `rotta-pre-cadastro-hml`, nunca compartilhado com produção ou PostgreSQL;
+1. Worker exclusivo `rotta-prelaunch-staging`, apenas em endereço temporário `workers.dev`, sem rota/DNS de produção;
+2. D1 exclusivo `rotta-prelaunch-staging`, nunca compartilhado com produção ou PostgreSQL;
 3. `COLLECTION_ENABLED=false` e aviso somente `draft` durante o primeiro deploy;
 4. widget Turnstile próprio do hostname de homologação;
 5. secrets próprios: `TURNSTILE_SECRET_KEY`, pepper HMAC autorizado, chave AES nova e `RESEND_API_KEY` de teste;
 6. remetente Resend verificado e caixa destinatária controlada;
-7. smoke tests e métricas de CPU/D1 antes de qualquer proposta de abertura.
+7. `run_worker_first=true` e autenticação HTTP Basic via secret para proteger assets e APIs;
+8. smoke tests e métricas de CPU/D1 antes de qualquer proposta de abertura.
 
 Nenhum desses recursos foi criado nesta auditoria.
 

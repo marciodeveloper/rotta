@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "rotta-pre-cadastro-hml",
+  "name": "rotta-prelaunch-staging",
   "main": "src/worker/index.ts",
   "compatibility_date": "2026-12-10",
   "workers_dev": true,
@@ -10,27 +10,29 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/confirmar-email/*"]
+    "run_worker_first": true
   },
   "d1_databases": [
     {
       "binding": "DB",
-      "database_name": "rotta-pre-cadastro-hml",
+      "database_name": "rotta-prelaunch-staging",
       "database_id": "SUBSTITUIR_PELO_UUID_D1_EXCLUSIVO_DE_HOMOLOGACAO",
       "migrations_dir": "migrations"
     }
   ],
   "vars": {
-    "APP_ORIGIN": "https://rotta-pre-cadastro-hml.SUBDOMINIO.workers.dev",
+    "APP_ORIGIN": "https://rotta-prelaunch-staging.SUBDOMINIO.workers.dev",
     "COLLECTION_ENABLED": "false",
     "TURNSTILE_SITE_KEY": "",
     "TURNSTILE_EXPECTED_ACTION": "pre_registration",
-    "TURNSTILE_EXPECTED_HOSTNAME": "rotta-pre-cadastro-hml.SUBDOMINIO.workers.dev",
+    "TURNSTILE_EXPECTED_HOSTNAME": "rotta-prelaunch-staging.SUBDOMINIO.workers.dev",
     "CONFIRMATION_TTL_MINUTES": "60",
     "DATA_HMAC_KEY_VERSION": "legacy-v2",
     "DATA_ENCRYPTION_KEY_VERSION": "cloudflare-hml-v1",
     "RESEND_DAILY_LIMIT": "90",
-    "RESEND_FROM": "ROTTA Homologação <nao-responda@example.test>"
+    "RESEND_FROM": "ROTTA Homologação <nao-responda@example.test>",
+    "STAGING_AUTH_ENABLED": "true",
+    "STAGING_AUTH_USERNAME": "rotta-hml"
   },
   "triggers": { "crons": ["*/5 * * * *"] }
 }

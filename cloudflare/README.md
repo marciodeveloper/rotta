@@ -34,7 +34,7 @@ As capturas aprovadas ficam em `../docs/evidence/`. O parecer detalhado está em
 
 ## Segredos
 
-Copie `.dev.vars.example` para `.dev.vars` somente no ambiente local. Em uma homologação Cloudflare futura, cadastre `TURNSTILE_SECRET_KEY`, `DATA_HMAC_PEPPER`, `DATA_ENCRYPTION_KEY` e `RESEND_API_KEY` como secrets do Worker. Nunca use variáveis `VITE_*` para esses valores.
+Copie `.dev.vars.example` para `.dev.vars` somente no ambiente local. Em uma homologação Cloudflare futura, cadastre `TURNSTILE_SECRET_KEY`, `DATA_HMAC_PEPPER`, `DATA_ENCRYPTION_KEY`, `RESEND_API_KEY` e, no staging, `STAGING_AUTH_PASSWORD` como secrets do Worker. Nunca use variáveis `VITE_*` para esses valores.
 
 Não execute comandos com `--remote`, `wrangler deploy`, alteração de DNS ou publicação durante esta etapa.
 

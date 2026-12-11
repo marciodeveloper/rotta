@@ -29,6 +29,23 @@ describe('public collection gate', () => {
     expect(response.headers.get('Content-Security-Policy')).toContain("frame-ancestors 'none'");
   });
 
+  it('protects every staging route before assets or D1 and accepts only the configured credential', async () => {
+    const protectedEnv = { ...closedEnv, STAGING_AUTH_ENABLED: 'true', STAGING_AUTH_USERNAME: 'rotta-hml', STAGING_AUTH_PASSWORD: 'test-password' };
+    const denied = await worker.fetch(new Request('https://staging.example.test/'), protectedEnv, context);
+    expect(denied.status).toBe(401);
+    expect(denied.headers.get('WWW-Authenticate')).toContain('ROTTA Homologação');
+    const accepted = await worker.fetch(new Request('https://staging.example.test/', {
+      headers: { Authorization: `Basic ${btoa('rotta-hml:test-password')}` },
+    }), protectedEnv, context);
+    expect(accepted.status).toBe(200);
+    expect(await accepted.text()).toBe('asset');
+  });
+
+  it('fails closed when staging authentication is enabled without its secret', async () => {
+    const response = await worker.fetch(new Request('https://staging.example.test/'), { ...closedEnv, STAGING_AUTH_ENABLED: 'true', STAGING_AUTH_USERNAME: 'rotta-hml' }, context);
+    expect(response.status).toBe(503);
+  });
+
   it('does not expose unknown API routes through the asset fallback', async () => {
     const response = await worker.fetch(new Request('https://example.test/api/private'), closedEnv, context);
     expect(response.status).toBe(404);

@@ -15,6 +15,9 @@ export interface Env {
   RESEND_API_KEY: string;
   RESEND_DAILY_LIMIT: string;
   RESEND_FROM: string;
+  STAGING_AUTH_ENABLED?: string;
+  STAGING_AUTH_USERNAME?: string;
+  STAGING_AUTH_PASSWORD?: string;
 }
 
 export interface PrivacyNoticeRow {

@@ -125,7 +125,7 @@ A outbox grava e-mail e token apenas em forma cifrada. O Worker tenta envio apó
 
 ## Testes e evidências locais
 
-- 31 testes Vitest, incluindo D1 real no runtime local Wrangler: fluxo completo, rollback de `batch`, concorrência, deduplicação, idempotência vinculada ao payload, criptografia contextual, confirmação, expiração, reenvio, outbox, quota Resend e falhas Turnstile.
+- 33 testes Vitest, incluindo D1 real no runtime local Wrangler: fluxo completo, rollback de `batch`, concorrência, deduplicação, idempotência vinculada ao payload, criptografia contextual, confirmação, expiração, reenvio, outbox, quota Resend, falhas Turnstile e autenticação integral do staging.
 - 8 testes Playwright em Chromium desktop e emulação Pixel 7: quatro etapas, responsividade, CPF/CNPJ inválidos, CEP indisponível, preservação do formulário, teclado, foco, contraste e axe-core sem violações críticas/sérias.
 - TypeScript estrito separado entre DOM e runtime Worker.
 - build Vite de produção.

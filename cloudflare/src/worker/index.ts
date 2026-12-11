@@ -18,6 +18,31 @@ const json = (body: unknown, status = 200): Response => new Response(JSON.string
 const neutralSuccess = (): Response => json({ message: 'Se os dados puderam ser recebidos, enviaremos uma confirmação por e-mail.' }, 202);
 const MAX_JSON_BYTES = 24_000;
 
+const constantTimeEqual = (left: string, right: string): boolean => {
+  if (left.length !== right.length) return false;
+  let difference = 0;
+  for (let index = 0; index < left.length; index += 1) difference |= left.charCodeAt(index) ^ right.charCodeAt(index);
+  return difference === 0;
+};
+
+const requireStagingAuth = async (request: Request, env: Env): Promise<Response | null> => {
+  if (env.STAGING_AUTH_ENABLED !== 'true') return null;
+  if (!env.STAGING_AUTH_USERNAME || !env.STAGING_AUTH_PASSWORD) return json({ message: 'Ambiente de homologação indisponível.' }, 503);
+  const authorization = request.headers.get('Authorization') ?? '';
+  let supplied = '';
+  if (authorization.startsWith('Basic ')) {
+    try { supplied = atob(authorization.slice(6)); } catch { /* Credencial inválida. */ }
+  }
+  const [suppliedHash, expectedHash] = await Promise.all([
+    sha256(supplied), sha256(`${env.STAGING_AUTH_USERNAME}:${env.STAGING_AUTH_PASSWORD}`),
+  ]);
+  if (constantTimeEqual(suppliedHash, expectedHash)) return null;
+  return new Response('Autenticação necessária.', {
+    status: 401,
+    headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'WWW-Authenticate': 'Basic realm="ROTTA Homologação", charset="UTF-8"' },
+  });
+};
+
 const hasTrustedOrigin = (request: Request, env: Env): boolean => {
   const origin = request.headers.get('Origin');
   const fetchSite = request.headers.get('Sec-Fetch-Site');
@@ -243,7 +268,11 @@ const route = async (request: Request, env: Env, context: ExecutionContext): Pro
 
 export default {
   async fetch(request: Request, env: Env, context: ExecutionContext): Promise<Response> {
-    try { return securityHeaders(await route(request, env, context)); }
+    try {
+      const authResponse = await requireStagingAuth(request, env);
+      if (authResponse) return securityHeaders(authResponse);
+      return securityHeaders(await route(request, env, context));
+    }
     catch { return securityHeaders(json({ message: 'Serviço temporariamente indisponível.' }, 503)); }
   },
   async scheduled(_controller: ScheduledController, env: Env, context: ExecutionContext): Promise<void> {
@@ -255,4 +284,4 @@ export default {
 };
 
 export { decryptString };
-export const testHandlers = { handleCreate, handleConfirm, handleResend, handleCep, readJson };
+export const testHandlers = { handleCreate, handleConfirm, handleResend, handleCep, readJson, requireStagingAuth };
