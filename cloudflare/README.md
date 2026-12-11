@@ -2,6 +2,17 @@
 
 Aplicação autônoma em Vite + TypeScript, servida por Cloudflare Workers com Static Assets e D1. A configuração versionada é deliberadamente segura: `COLLECTION_ENABLED=false`, aviso de privacidade em rascunho e nenhuma credencial real.
 
+## Administração mínima
+
+- Interface: `/admin`.
+- APIs: `GET /api/admin/pre-registrations` e `GET /api/admin/pre-registrations/:id`.
+- Filtros: status, cidade, categoria e período; paginação e ordenação são limitadas no backend.
+- A listagem retorna somente metadados e final do documento. Campos pessoais são descriptografados apenas no detalhe, depois da autorização.
+- Staging usa `ADMIN_AUTH_MODE=staging_basic` por trás do HTTP Basic global existente e mantém URLs de preview desativadas.
+- Produção deve usar `ADMIN_AUTH_MODE=access`, `ADMIN_ACCESS_TEAM_DOMAIN` e `ADMIN_ACCESS_AUD`. O Worker valida assinatura RS256, emissor, audience e expiração do JWT Access, inclusive em acessos diretos por `workers.dev` ou preview.
+
+O template `wrangler.production.example.jsonc` mantém coleta fechada e separa Worker, D1, chaves, Turnstile e Access de produção. Ele não deve ser usado até substituir todos os marcadores, aprovar o aviso de privacidade e receber autorização explícita para provisionamento/DNS.
+
 ## Demonstração local
 
 Requer Node.js 22 ou superior.

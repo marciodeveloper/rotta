@@ -18,6 +18,9 @@ export interface Env {
   STAGING_AUTH_ENABLED?: string;
   STAGING_AUTH_USERNAME?: string;
   STAGING_AUTH_PASSWORD?: string;
+  ADMIN_AUTH_MODE?: string;
+  ADMIN_ACCESS_TEAM_DOMAIN?: string;
+  ADMIN_ACCESS_AUD?: string;
 }
 
 export interface PrivacyNoticeRow {

@@ -4,7 +4,7 @@
   "main": "src/worker/index.ts",
   "compatibility_date": "2026-12-10",
   "workers_dev": true,
-  "preview_urls": true,
+  "preview_urls": false,
   "upload_source_maps": true,
   "assets": {
     "directory": "./dist",
@@ -32,7 +32,8 @@
     "RESEND_DAILY_LIMIT": "90",
     "RESEND_FROM": "ROTTA Homologação <nao-responda@example.test>",
     "STAGING_AUTH_ENABLED": "true",
-    "STAGING_AUTH_USERNAME": "rotta-hml"
+    "STAGING_AUTH_USERNAME": "rotta-hml",
+    "ADMIN_AUTH_MODE": "staging_basic"
   },
   "triggers": { "crons": ["*/5 * * * *"] }
 }

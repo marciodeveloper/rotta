@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import worker, { testHandlers } from '../src/worker';
 import { dispatchPendingOutbox } from '../src/worker/email';
 import type { Env } from '../src/worker/types';
@@ -13,6 +13,12 @@ const closedEnv = {
 } satisfies Env;
 
 const context = { waitUntil: () => undefined, passThroughOnException: () => undefined, props: {} } as unknown as ExecutionContext;
+const base64Url = (value: Uint8Array | string): string => {
+  const bytes = typeof value === 'string' ? new TextEncoder().encode(value) : value;
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+};
 
 describe('public collection gate', () => {
   it('fails before parsing or persisting a request body', async () => {
@@ -50,6 +56,88 @@ describe('public collection gate', () => {
   it('does not expose unknown API routes through the asset fallback', async () => {
     const response = await worker.fetch(new Request('https://example.test/api/private'), closedEnv, context);
     expect(response.status).toBe(404);
+  });
+
+  it('fails the admin API closed before touching D1 when authorization is unavailable', async () => {
+    const response = await worker.fetch(new Request('https://preview.example.test/api/admin/pre-registrations'), closedEnv, context);
+    expect(response.status).toBe(503);
+    const page = await worker.fetch(new Request('https://preview.example.test/admin'), closedEnv, context);
+    expect(page.status).toBe(503);
+  });
+
+  it('rejects forged Access headers on direct workers.dev and preview URLs', async () => {
+    const accessEnv = { ...closedEnv, ADMIN_AUTH_MODE: 'access', ADMIN_ACCESS_TEAM_DOMAIN: 'rotta.cloudflareaccess.com', ADMIN_ACCESS_AUD: 'test-audience' };
+    for (const hostname of ['rotta.example.workers.dev', 'preview-rotta.example.workers.dev']) {
+      const response = await worker.fetch(new Request(`https://${hostname}/api/admin/pre-registrations`, { headers: { 'Cf-Access-Jwt-Assertion': 'forged.token.value' } }), accessEnv, context);
+      expect(response.status).toBe(403);
+      const page = await worker.fetch(new Request(`https://${hostname}/admin`, { headers: { 'Cf-Access-Jwt-Assertion': 'forged.token.value' } }), accessEnv, context);
+      expect(page.status).toBe(403);
+    }
+  });
+
+  it('accepts only a cryptographically valid Access JWT with the configured audience', async () => {
+    const keys = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
+    const jwk = await crypto.subtle.exportKey('jwk', keys.publicKey) as JsonWebKey & { kid?: string; alg?: string; use?: string };
+    jwk.kid = 'local-test-key'; jwk.alg = 'RS256'; jwk.use = 'sig';
+    const header = base64Url(JSON.stringify({ alg: 'RS256', kid: jwk.kid }));
+    const payload = base64Url(JSON.stringify({ aud: ['test-audience'], iss: 'https://local-test.cloudflareaccess.com', exp: Math.floor(Date.now() / 1000) + 300, email: 'admin@example.test' }));
+    const signed = `${header}.${payload}`;
+    const signature = new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', keys.privateKey, new TextEncoder().encode(signed)));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ keys: [jwk] }), { headers: { 'Content-Type': 'application/json' } })));
+    try {
+      const accessEnv = {
+        ...closedEnv, ADMIN_AUTH_MODE: 'access', ADMIN_ACCESS_TEAM_DOMAIN: 'local-test.cloudflareaccess.com', ADMIN_ACCESS_AUD: 'test-audience',
+        DB: {
+          prepare: () => ({ bind: () => ({}) }),
+          batch: () => Promise.resolve([{ results: [{ total: 0 }] }, { results: [] }]),
+        } as unknown as D1Database,
+      };
+      const response = await worker.fetch(new Request('https://direct.example.workers.dev/api/admin/pre-registrations', {
+        headers: { 'Cf-Access-Jwt-Assertion': `${signed}.${base64Url(signature)}` },
+      }), accessEnv, context);
+      expect(response.status).toBe(200);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('rejects an otherwise valid Access JWT without an authorized identity claim', async () => {
+    const keys = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
+    const jwk = await crypto.subtle.exportKey('jwk', keys.publicKey) as JsonWebKey & { kid?: string; alg?: string; use?: string };
+    jwk.kid = 'identity-test-key'; jwk.alg = 'RS256'; jwk.use = 'sig';
+    const header = base64Url(JSON.stringify({ alg: 'RS256', kid: jwk.kid }));
+    const payload = base64Url(JSON.stringify({ aud: ['test-audience'], iss: 'https://identity-test.cloudflareaccess.com', exp: Math.floor(Date.now() / 1000) + 300 }));
+    const signed = `${header}.${payload}`;
+    const signature = new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', keys.privateKey, new TextEncoder().encode(signed)));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ keys: [jwk] }), { headers: { 'Content-Type': 'application/json' } })));
+    try {
+      const response = await worker.fetch(new Request('https://direct.example.workers.dev/api/admin/pre-registrations', {
+        headers: { 'Cf-Access-Jwt-Assertion': `${signed}.${base64Url(signature)}` },
+      }), { ...closedEnv, ADMIN_AUTH_MODE: 'access', ADMIN_ACCESS_TEAM_DOMAIN: 'identity-test.cloudflareaccess.com', ADMIN_ACCESS_AUD: 'test-audience' }, context);
+      expect(response.status).toBe(403);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('protects admin listing with the staging backend credential on every hostname', async () => {
+    let batchCalls = 0;
+    const protectedEnv = {
+      ...closedEnv,
+      STAGING_AUTH_ENABLED: 'true', STAGING_AUTH_USERNAME: 'rotta-hml', STAGING_AUTH_PASSWORD: 'test-password', ADMIN_AUTH_MODE: 'staging_basic',
+      DB: {
+        prepare: () => ({ bind: () => ({}) }),
+        batch: () => { batchCalls += 1; return Promise.resolve([{ results: [{ total: 0 }] }, { results: [] }]); },
+      } as unknown as D1Database,
+    };
+    const denied = await worker.fetch(new Request('https://direct.example.workers.dev/api/admin/pre-registrations'), protectedEnv, context);
+    expect(denied.status).toBe(401);
+    expect(batchCalls).toBe(0);
+    const accepted = await worker.fetch(new Request('https://direct.example.workers.dev/api/admin/pre-registrations', {
+      headers: { Authorization: `Basic ${btoa('rotta-hml:test-password')}` },
+    }), protectedEnv, context);
+    expect(accepted.status).toBe(200);
+    expect(batchCalls).toBe(1);
   });
 
   it('keeps the CEP proxy closed without collection approval', async () => {

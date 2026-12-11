@@ -2,6 +2,7 @@ import { CATEGORIES, normalizeDocument, normalizeEmail, normalizePhone, validate
 import { decryptString, encryptString, randomToken, sensitiveHashes, sha256 } from './crypto';
 import { deliverOutboxMessage, dispatchPendingOutbox } from './email';
 import { verifyTurnstile } from './turnstile';
+import { authorizeAdmin, handleAdminDetail, handleAdminList } from './admin';
 import type { Env, PrivacyNoticeRow } from './types';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
@@ -251,6 +252,16 @@ const handleCep = async (request: Request, env: Env): Promise<Response> => {
 
 const route = async (request: Request, env: Env, context: ExecutionContext): Promise<Response> => {
   const url = new URL(request.url);
+  if (request.method === 'GET' && url.pathname === '/api/admin/pre-registrations') return handleAdminList(request, env);
+  const adminDetail = url.pathname.match(/^\/api\/admin\/pre-registrations\/([0-9a-f-]{36})$/i);
+  if (request.method === 'GET' && adminDetail?.[1]) return handleAdminDetail(request, env, adminDetail[1]);
+  if (request.method === 'GET' && (url.pathname === '/admin' || url.pathname === '/admin/')) {
+    const localDevelopment = !env.ADMIN_AUTH_MODE && (url.hostname === '127.0.0.1' || url.hostname === 'localhost');
+    if (localDevelopment) return env.ASSETS.fetch(request);
+    const principal = await authorizeAdmin(request, env);
+    if (principal instanceof Response) return principal;
+    return env.ASSETS.fetch(request);
+  }
   if (request.method === 'GET' && url.pathname === '/api/config') return handleConfig(env);
   if (request.method === 'GET' && url.pathname === '/api/cep') return handleCep(request, env);
   if (request.method === 'POST' && url.pathname === '/api/pre-registrations') return handleCreate(request, env, context);

@@ -3,6 +3,7 @@ import { createTestHarness, type TestHarness } from 'wrangler';
 import { decryptString } from '../src/worker/crypto';
 import { deliverOutboxMessage } from '../src/worker/email';
 import { testHandlers } from '../src/worker';
+import { handleAdminDetail, handleAdminList } from '../src/worker/admin';
 import type { Env } from '../src/worker/types';
 
 const origin = 'https://example.test';
@@ -93,6 +94,56 @@ afterAll(async () => {
 });
 
 describe('D1 critical flows', () => {
+  it('completes synthetic registration, mocked email, confirmation and protected admin listing', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const mailEnv = { ...env, RESEND_API_KEY: 'test-only', RESEND_FROM: 'ROTTA <controlled@example.test>' };
+    const run = context();
+    const created = await testHandlers.handleCreate(createRequest(payload()), mailEnv, run.execution, async () => true);
+    expect(created.status).toBe(202);
+    await Promise.all(run.pending);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const outbox = await env.DB.prepare('SELECT id, status, confirmation_token_encrypted FROM email_outbox_messages').first<{ id: string; status: string; confirmation_token_encrypted: string }>();
+    expect(outbox?.status).toBe('sent');
+    const token = await decryptString(outbox!.confirmation_token_encrypted, encryptionKey, `outbox:${outbox!.id}:confirmation-token`);
+    expect((await testHandlers.handleConfirm(token, mailEnv)).status).toBe(200);
+
+    const adminEnv = { ...mailEnv, STAGING_AUTH_ENABLED: 'true', STAGING_AUTH_USERNAME: 'rotta-hml', STAGING_AUTH_PASSWORD: 'admin-test-password', ADMIN_AUTH_MODE: 'staging_basic' };
+    const list = await handleAdminList(new Request(`${origin}/api/admin/pre-registrations?status=under_review`, {
+      headers: { Authorization: `Basic ${btoa('rotta-hml:admin-test-password')}` },
+    }), adminEnv);
+    expect(list.status).toBe(200);
+    const payloadResult = await list.json() as { data: Array<{ business_name: string; status: string }>; pagination: { total: number; per_page: number } };
+    expect(payloadResult.pagination).toMatchObject({ total: 1, per_page: 25 });
+    expect(payloadResult.data[0]).toMatchObject({ business_name: 'Café do Vale', status: 'under_review' });
+  });
+
+  it('lists, filters and decrypts details only after backend admin authorization', async () => {
+    await testHandlers.handleCreate(createRequest(payload()), env, context().execution, async () => true);
+    await testHandlers.handleCreate(createRequest(payload('-2'), crypto.randomUUID(), '192.0.2.30'), env, context().execution, async () => true);
+    const adminEnv = { ...env, STAGING_AUTH_ENABLED: 'true', STAGING_AUTH_USERNAME: 'rotta-hml', STAGING_AUTH_PASSWORD: 'admin-test-password', ADMIN_AUTH_MODE: 'staging_basic' };
+    const authorization = `Basic ${btoa('rotta-hml:admin-test-password')}`;
+    const denied = await handleAdminList(new Request(`${origin}/api/admin/pre-registrations`), adminEnv);
+    expect(denied.status).toBe(401);
+
+    const list = await handleAdminList(new Request(`${origin}/api/admin/pre-registrations?status=pending_email_confirmation&city=Vassouras&category=Gastronomia&sort=business_name&direction=asc&page=1&per_page=1`, { headers: { Authorization: authorization } }), adminEnv);
+    expect(list.status).toBe(200);
+    const listPayload = await list.json() as { data: Array<Record<string, unknown>>; pagination: { total: number; total_pages: number } };
+    expect(listPayload.pagination).toMatchObject({ total: 2, total_pages: 2 });
+    expect(listPayload.data).toHaveLength(1);
+    expect(listPayload.data[0]).toMatchObject({ business_name: 'Café do Vale', document_last_four: '0181' });
+    expect(JSON.stringify(listPayload)).not.toContain('encrypted');
+    expect(JSON.stringify(listPayload)).not.toContain('contato@example.test');
+
+    const id = String(listPayload.data[0]?.id);
+    const detail = await handleAdminDetail(new Request(`${origin}/api/admin/pre-registrations/${id}`, { headers: { Authorization: authorization } }), adminEnv, id);
+    expect(detail.status).toBe(200);
+    const detailPayload = await detail.json() as { data: Record<string, unknown> };
+    expect(detailPayload.data).toMatchObject({ document: '11222333000181', responsible_name: 'Maria de Teste', email: 'contato@example.test', phone: '24999998888' });
+    expect(JSON.stringify(detailPayload)).not.toContain('_encrypted');
+    expect(JSON.stringify(detailPayload)).not.toContain('document_hash');
+  });
+
   it('persists the complete flow atomically and authenticates each encrypted field context', async () => {
     const run = context();
     const response = await testHandlers.handleCreate(createRequest(payload()), env, run.execution, async () => true);

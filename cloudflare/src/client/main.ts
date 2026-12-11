@@ -1,5 +1,6 @@
 import './styles.css';
 import { fieldsForStep, validatePreRegistration, type PreRegistrationInput, type PublicConfig, type ValidationErrors } from '../shared/domain';
+import { renderAdmin } from './admin';
 
 const brandLockup = new URL('../../../assets/brand/rotta-lockup.svg', import.meta.url).href;
 const brandMark = new URL('../../../assets/brand/rotta-mark.svg', import.meta.url).href;
@@ -314,5 +315,6 @@ const renderConfirmation = (token: string): void => {
 };
 
 const confirmationMatch = location.pathname.match(/^\/confirmar-email\/([A-Za-z0-9_-]{43})$/);
-if (confirmationMatch?.[1]) renderConfirmation(confirmationMatch[1]);
+if (location.pathname === '/admin' || location.pathname === '/admin/') renderAdmin(main);
+else if (confirmationMatch?.[1]) renderConfirmation(confirmationMatch[1]);
 else loadConfig().then(renderForm);
