@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import worker, { testHandlers } from '../src/worker';
+import { dispatchPendingOutbox } from '../src/worker/email';
 import type { Env } from '../src/worker/types';
 
 const closedEnv = {
@@ -63,6 +64,33 @@ describe('public collection gate', () => {
     });
     const response = await worker.fetch(request, closedEnv, context);
     expect(response.status).toBe(503);
+  });
+
+  it('does not inspect or deliver the outbox while collection is disabled', async () => {
+    await expect(dispatchPendingOutbox(closedEnv)).resolves.toBeUndefined();
+  });
+
+  it('keeps safe scheduled maintenance active while suppressing outbox delivery', async () => {
+    const statements: string[] = [];
+    const pending: Promise<unknown>[] = [];
+    const maintenanceEnv = {
+      ...closedEnv,
+      DB: {
+        prepare: (statement: string) => {
+          statements.push(statement);
+          return { run: () => Promise.resolve() };
+        },
+      } as unknown as D1Database,
+    };
+    testHandlers.runScheduled(maintenanceEnv, {
+      waitUntil: (promise: Promise<unknown>) => { pending.push(promise); },
+      passThroughOnException: () => undefined,
+      props: {},
+    } as unknown as ExecutionContext);
+    await Promise.all(pending);
+    expect(statements).toHaveLength(3);
+    expect(statements.every((statement) => statement.startsWith('DELETE FROM'))).toBe(true);
+    expect(statements.some((statement) => statement.includes('email_outbox_messages'))).toBe(false);
   });
 
   it('enforces the JSON size cap even without Content-Length', async () => {

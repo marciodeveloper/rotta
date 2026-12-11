@@ -63,6 +63,9 @@ export const deliverOutboxMessage = async (env: Env, outboxId: string): Promise<
 };
 
 export const dispatchPendingOutbox = async (env: Env): Promise<void> => {
+  // A coleta fechada também suspende qualquer entrega anteriormente enfileirada.
+  // A guarda permanece aqui, além do agendador, para proteger chamadas futuras.
+  if (env.COLLECTION_ENABLED !== 'true') return;
   // One delivery consumes at most three D1 calls. Five items plus this SELECT
   // stay well below the Workers Free limit of 50 D1 queries per invocation.
   const pending = await env.DB.prepare("SELECT id FROM email_outbox_messages WHERE (status IN ('pending', 'failed') OR (status = 'processing' AND claimed_at < datetime(CURRENT_TIMESTAMP, '-10 minutes'))) AND attempts < 5 AND available_at <= CURRENT_TIMESTAMP ORDER BY available_at LIMIT 5").all<{ id: string }>();

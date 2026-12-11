@@ -266,6 +266,15 @@ const route = async (request: Request, env: Env, context: ExecutionContext): Pro
   return env.ASSETS.fetch(request);
 };
 
+const runScheduled = (env: Env, context: ExecutionContext): void => {
+  // Fechar a coleta suspende envios, mas não a remoção segura de registros
+  // operacionais expirados que não contêm os dados do pré-cadastro.
+  if (env.COLLECTION_ENABLED === 'true') context.waitUntil(dispatchPendingOutbox(env));
+  context.waitUntil(env.DB.prepare('DELETE FROM rate_limits WHERE expires_at < CURRENT_TIMESTAMP').run().then(() => undefined));
+  context.waitUntil(env.DB.prepare('DELETE FROM idempotency_keys WHERE expires_at < CURRENT_TIMESTAMP').run().then(() => undefined));
+  context.waitUntil(env.DB.prepare("DELETE FROM resend_daily_quotas WHERE quota_day < date('now', '-7 days')").run().then(() => undefined));
+};
+
 export default {
   async fetch(request: Request, env: Env, context: ExecutionContext): Promise<Response> {
     try {
@@ -276,12 +285,9 @@ export default {
     catch { return securityHeaders(json({ message: 'Serviço temporariamente indisponível.' }, 503)); }
   },
   async scheduled(_controller: ScheduledController, env: Env, context: ExecutionContext): Promise<void> {
-    context.waitUntil(dispatchPendingOutbox(env));
-    context.waitUntil(env.DB.prepare('DELETE FROM rate_limits WHERE expires_at < CURRENT_TIMESTAMP').run().then(() => undefined));
-    context.waitUntil(env.DB.prepare('DELETE FROM idempotency_keys WHERE expires_at < CURRENT_TIMESTAMP').run().then(() => undefined));
-    context.waitUntil(env.DB.prepare("DELETE FROM resend_daily_quotas WHERE quota_day < date('now', '-7 days')").run().then(() => undefined));
+    runScheduled(env, context);
   },
 };
 
 export { decryptString };
-export const testHandlers = { handleCreate, handleConfirm, handleResend, handleCep, readJson, requireStagingAuth };
+export const testHandlers = { handleCreate, handleConfirm, handleResend, handleCep, readJson, requireStagingAuth, runScheduled };
