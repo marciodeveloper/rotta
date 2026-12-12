@@ -90,12 +90,16 @@ test('CEP desabilitado oferece preenchimento manual e não contorna a trava', as
 });
 
 test('CEP habilitado consulta automaticamente e preserva valor manual', async ({ page }) => {
+  let cepRequests = 0;
   await page.route('**/api/config', async (route) => {
     const response = await route.fetch();
     const config = await response.json() as Record<string, unknown>;
     await route.fulfill({ response, json: { ...config, cepLookupEnabled: true } });
   });
-  await page.route('**/api/cep?**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data: { postal_code: '27700000', street: 'Rua do Provedor', neighborhood: 'Centro', city: 'Vassouras', state: 'RJ' } }) }));
+  await page.route('**/api/cep?**', async (route) => {
+    cepRequests += 1;
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data: { postal_code: '27700000', street: 'Rua do Provedor', neighborhood: 'Centro', city: 'Vassouras', state: 'RJ' } }) });
+  });
   await page.goto('/');
   await fillIdentification(page);
   await page.locator('[data-step="1"] [data-next]').click();
@@ -107,11 +111,14 @@ test('CEP habilitado consulta automaticamente e preserva valor manual', async ({
   await page.locator('[name="street"]').fill('Rua informada manualmente');
   const responsePromise = page.waitForResponse((response) => response.url().includes('/api/cep'));
   await page.locator('[name="postal_code"]').fill('27700000');
+  await page.locator('[data-cep-button]').click();
   expect((await responsePromise).status()).toBe(200);
   await expect(page.locator('[name="postal_code"]')).toHaveValue('27700-000');
   await expect(page.locator('[name="street"]')).toHaveValue('Rua informada manualmente');
   await expect(page.locator('[name="neighborhood"]')).toHaveValue('Centro');
   await expect(page.locator('#field-city-public')).toHaveValue('Vassouras');
+  await page.locator('[data-cep-button]').click();
+  await expect.poll(() => cepRequests).toBe(1);
   await expect(page.getByRole('button', { name: 'Enviar pré-cadastro' })).toBeHidden();
 });
 

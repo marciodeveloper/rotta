@@ -265,15 +265,36 @@ const installForm = (config: PublicConfig): void => {
   postalCode?.addEventListener('input', () => {
     applyDigitMask(postalCode, formatPostalCode);
     const digits = postalCode.value.replace(/\D/g, '');
-    if (config.cepLookupEnabled && digits.length === 8 && postalCode.dataset.lastLookup !== digits) {
-      postalCode.dataset.lastLookup = digits;
-      void lookupCep(form);
+    const state = cepStateFor(form);
+    if (state.timer) window.clearTimeout(state.timer);
+    if (state.activeCep && state.activeCep !== digits) {
+      state.sequence += 1;
+      state.controller?.abort();
+      state.controller = undefined;
+      state.active = undefined;
+      state.activeCep = undefined;
+      const button = form.querySelector<HTMLButtonElement>('[data-cep-button]');
+      if (button) { delete button.dataset.loading; button.disabled = false; button.textContent = 'Buscar CEP'; }
+      if (digits.length !== 8) {
+        const status = form.querySelector<HTMLElement>('[data-cep-status]');
+        if (status) status.textContent = 'Informe um CEP com 8 dígitos ou preencha o endereço manualmente.';
+      }
+    }
+    if (digits.length !== 8) {
+      return;
+    }
+    if (config.cepLookupEnabled && postalCode.dataset.lastLookup !== digits) {
+      state.timer = window.setTimeout(() => { void lookupCep(form); }, 400);
     }
   });
   form.querySelectorAll<HTMLInputElement>('[data-address-field]').forEach((field) => field.addEventListener('input', (event) => {
     if ((event as InputEvent).isTrusted) { field.dataset.userEdited = 'true'; delete field.dataset.cepFilled; }
   }));
-  form.querySelector('[data-cep-button]')?.addEventListener('click', () => lookupCep(form));
+  form.querySelector('[data-cep-button]')?.addEventListener('click', () => {
+    const state = cepStateFor(form);
+    if (state.timer) window.clearTimeout(state.timer);
+    void lookupCep(form);
+  });
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (submitting || !config.registrationOpen || !validateStep()) return;
@@ -307,33 +328,88 @@ const installForm = (config: PublicConfig): void => {
   if (config.registrationOpen && config.turnstileSiteKey) installTurnstile(config);
 };
 
-const lookupCep = async (form: HTMLFormElement): Promise<void> => {
+interface CepLookupData { postal_code: string; street: string; neighborhood: string; city: string; state: string }
+interface CepLookupState {
+  timer?: number;
+  controller?: AbortController;
+  activeCep?: string;
+  active?: Promise<void>;
+  sequence: number;
+  cache: Map<string, CepLookupData>;
+}
+
+const cepLookupStates = new WeakMap<HTMLFormElement, CepLookupState>();
+const cepStateFor = (form: HTMLFormElement): CepLookupState => {
+  const existing = cepLookupStates.get(form);
+  if (existing) return existing;
+  const state: CepLookupState = { sequence: 0, cache: new Map() };
+  cepLookupStates.set(form, state);
+  return state;
+};
+
+const applyCepResult = (form: HTMLFormElement, input: HTMLInputElement, postalCode: string, data: CepLookupData): void => {
+  (['street', 'neighborhood', 'city', 'state'] as const).forEach((field) => {
+    const element = form.querySelector<HTMLInputElement>(`[data-address-field="${field}"]`);
+    const nextValue = data[field] ?? '';
+    if (element && nextValue && (!element.value || element.dataset.cepFilled === 'true') && element.dataset.userEdited !== 'true') {
+      element.value = nextValue;
+      element.dataset.cepFilled = 'true';
+    }
+  });
+  input.value = `${postalCode.slice(0, 5)}-${postalCode.slice(5)}`;
+  input.dataset.lastLookup = postalCode;
+};
+
+const lookupCep = (form: HTMLFormElement): Promise<void> => {
   const input = form.querySelector<HTMLInputElement>('[name="postal_code"]:not(:disabled)');
-  const status = document.querySelector<HTMLElement>('[data-cep-status]');
+  const status = form.querySelector<HTMLElement>('[data-cep-status]');
   const button = form.querySelector<HTMLButtonElement>('[data-cep-button]');
   const postalCode = input?.value.replace(/\D/g, '') ?? '';
-  if (postalCode.length !== 8) { if (status) status.textContent = 'Informe um CEP com 8 dígitos.'; return; }
-  if (button?.dataset.loading === 'true') return;
+  if (postalCode.length !== 8 || !input) {
+    if (status) status.textContent = 'Informe um CEP com 8 dígitos.';
+    return Promise.resolve();
+  }
+  const state = cepStateFor(form);
+  if (state.timer) window.clearTimeout(state.timer);
+  const cached = state.cache.get(postalCode);
+  if (cached) {
+    applyCepResult(form, input, postalCode, cached);
+    if (status) status.textContent = 'Endereço preenchido. Revise antes de continuar.';
+    return Promise.resolve();
+  }
+  if (state.activeCep === postalCode && state.active) return state.active;
+  state.controller?.abort();
+  const controller = new AbortController();
+  const sequence = ++state.sequence;
+  state.controller = controller;
+  state.activeCep = postalCode;
   if (button) { button.dataset.loading = 'true'; button.disabled = true; button.textContent = 'Buscando…'; }
   if (status) status.textContent = 'Consultando CEP…';
-  try {
-    const response = await fetch(`/api/cep?postal_code=${encodeURIComponent(postalCode)}`, { headers: { Accept: 'application/json' } });
-    const payload = await response.json() as { data?: Record<string, string>; message?: string };
-    if (!response.ok || !payload.data) throw new Error(payload.message);
-    (['street', 'neighborhood', 'city', 'state'] as const).forEach((field) => {
-      const element = form.querySelector<HTMLInputElement>(`[data-address-field="${field}"]`);
-      const nextValue = payload.data?.[field] ?? '';
-      if (element && nextValue && (!element.value || element.dataset.cepFilled === 'true') && element.dataset.userEdited !== 'true') {
-        element.value = nextValue; element.dataset.cepFilled = 'true';
+  const lookup = (async (): Promise<void> => {
+    try {
+      const response = await fetch(`/api/cep?postal_code=${encodeURIComponent(postalCode)}`, { headers: { Accept: 'application/json' }, signal: controller.signal });
+      const payload = await response.json() as { data?: CepLookupData; message?: string };
+      if (!response.ok || !payload.data) throw new Error(payload.message || 'Não foi possível consultar o CEP. Preencha manualmente.');
+      if (sequence !== state.sequence) return;
+      state.cache.set(postalCode, payload.data);
+      applyCepResult(form, input, postalCode, payload.data);
+      if (status) status.textContent = 'Endereço preenchido. Revise antes de continuar.';
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      if (sequence === state.sequence && status) {
+        status.textContent = error instanceof Error && error.message ? error.message : 'Não foi possível consultar o CEP. Preencha manualmente.';
       }
-    });
-    if (input) input.value = `${postalCode.slice(0, 5)}-${postalCode.slice(5)}`;
-    if (status) status.textContent = 'Endereço preenchido. Revise antes de continuar.';
-  } catch (error) {
-    if (status) status.textContent = error instanceof Error && error.message ? error.message : 'Não foi possível consultar o CEP. Preencha manualmente.';
-  } finally {
-    if (button) { delete button.dataset.loading; button.disabled = false; button.textContent = 'Buscar CEP'; }
-  }
+    } finally {
+      if (sequence === state.sequence) {
+        state.active = undefined;
+        state.activeCep = undefined;
+        state.controller = undefined;
+        if (button) { delete button.dataset.loading; button.disabled = false; button.textContent = 'Buscar CEP'; }
+      }
+    }
+  })();
+  state.active = lookup;
+  return lookup;
 };
 
 const installTurnstile = (config: PublicConfig): void => {

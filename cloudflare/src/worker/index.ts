@@ -19,6 +19,64 @@ const securityHeaders = (response: Response): Response => {
 const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
 const neutralSuccess = (): Response => json({ message: 'Se os dados puderam ser recebidos, enviaremos uma confirmação por e-mail.' }, 202);
 const MAX_JSON_BYTES = 24_000;
+const CEP_CACHE_TTL_SECONDS = 6 * 60 * 60;
+
+interface CepData { postal_code: string; street: string; neighborhood: string; city: string; state: string }
+type CepFailureReason = 'timeout' | 'provider_http' | 'provider_invalid_json' | 'provider_invalid_response' | 'provider_network' | 'not_found' | 'rate_limited' | 'cache_read' | 'cache_write';
+
+class CepProviderError extends Error {
+  constructor(readonly reason: CepFailureReason, readonly providerStatus?: number) { super(reason); }
+}
+
+const pendingCepLookups = new Map<string, Promise<CepData | null>>();
+const diagnoseCep = (reason: CepFailureReason, providerStatus?: number): void => {
+  // Nunca incluir CEP, IP, headers ou corpo da resposta do provedor.
+  console.warn(JSON.stringify({ event: 'cep_lookup_diagnostic', reason, ...(providerStatus ? { provider_status: providerStatus } : {}) }));
+};
+
+const cepCacheRequest = async (postalCode: string): Promise<Request> => new Request(`https://cep-cache.rotta.invalid/v1/${await sha256(postalCode)}`);
+
+const readCepCache = async (postalCode: string): Promise<CepData | null> => {
+  if (typeof caches === 'undefined') return null;
+  try {
+    const cached = await caches.default.match(await cepCacheRequest(postalCode));
+    if (!cached) return null;
+    const data = await cached.json<CepData>();
+    return data.postal_code === postalCode && /^[A-Z]{2}$/.test(data.state) && Boolean(data.city) ? data : null;
+  } catch { diagnoseCep('cache_read'); return null; }
+};
+
+const writeCepCache = async (postalCode: string, data: CepData): Promise<void> => {
+  if (typeof caches === 'undefined') return;
+  try {
+    await caches.default.put(await cepCacheRequest(postalCode), new Response(JSON.stringify(data), {
+      headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': `max-age=${CEP_CACHE_TTL_SECONDS}` },
+    }));
+  } catch { diagnoseCep('cache_write'); }
+};
+
+const requestCepFromProvider = (postalCode: string): Promise<CepData | null> => {
+  const existing = pendingCepLookups.get(postalCode);
+  if (existing) return existing;
+  const lookup = (async (): Promise<CepData | null> => {
+    let response: Response;
+    try {
+      response = await fetch(`https://viacep.com.br/ws/${encodeURIComponent(postalCode)}/json/`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5_000) });
+    } catch (error) {
+      const errorName = error instanceof DOMException ? error.name : '';
+      throw new CepProviderError(errorName === 'TimeoutError' || errorName === 'AbortError' ? 'timeout' : 'provider_network');
+    }
+    if (!response.ok) throw new CepProviderError('provider_http', response.status);
+    let result: Record<string, unknown>;
+    try { result = await response.json<Record<string, unknown>>(); }
+    catch { throw new CepProviderError('provider_invalid_json'); }
+    if (result.erro === true) return null;
+    if (typeof result.localidade !== 'string' || !result.localidade.trim() || typeof result.uf !== 'string' || !/^[A-Z]{2}$/.test(result.uf)) throw new CepProviderError('provider_invalid_response');
+    return { postal_code: postalCode, street: typeof result.logradouro === 'string' ? result.logradouro : '', neighborhood: typeof result.bairro === 'string' ? result.bairro : '', city: result.localidade, state: result.uf };
+  })().finally(() => { pendingCepLookups.delete(postalCode); });
+  pendingCepLookups.set(postalCode, lookup);
+  return lookup;
+};
 
 const constantTimeEqual = (left: string, right: string): boolean => {
   if (left.length !== right.length) return false;
@@ -261,20 +319,28 @@ const handleResend = async (request: Request, env: Env, context: ExecutionContex
   return neutralSuccess();
 };
 
-const handleCep = async (request: Request, env: Env): Promise<Response> => {
+const handleCep = async (request: Request, env: Env, context?: ExecutionContext): Promise<Response> => {
   if (env.CEP_LOOKUP_ENABLED !== 'true' || !env.DATA_HMAC_PEPPER) return json({ message: 'Consulta de CEP indisponível. Preencha o endereço manualmente.' }, 503);
   if (!hasTrustedGetOrigin(request, env)) return json({ message: 'Origem da requisição não permitida.' }, 403);
-  if (!await consumeRateLimit(request, env, 'cep', 20, 15)) return json({ message: 'Tente novamente mais tarde.' }, 429);
   const postalCode = new URL(request.url).searchParams.get('postal_code')?.replace(/\D/g, '') ?? '';
   if (!/^\d{8}$/.test(postalCode)) return json({ message: 'Informe um CEP com oito dígitos.' }, 422);
+  if (!await consumeRateLimit(request, env, 'cep', 20, 15)) {
+    diagnoseCep('rate_limited');
+    return new Response(JSON.stringify({ message: 'Muitas consultas de CEP. Aguarde um instante e tente novamente ou preencha manualmente.' }), { status: 429, headers: { ...JSON_HEADERS, 'Retry-After': '60' } });
+  }
   try {
-    const response = await fetch(`https://viacep.com.br/ws/${encodeURIComponent(postalCode)}/json/`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5_000) });
-    if (!response.ok) throw new Error('provider_unavailable');
-    const result = await response.json<Record<string, unknown>>();
-    if (result.erro === true) return json({ message: 'CEP não encontrado. Use o preenchimento manual.' }, 404);
-    if (typeof result.localidade !== 'string' || typeof result.uf !== 'string' || !/^[A-Z]{2}$/.test(result.uf)) throw new Error('invalid_provider_response');
-    return json({ data: { postal_code: postalCode, street: String(result.logradouro ?? ''), neighborhood: String(result.bairro ?? ''), city: result.localidade, state: result.uf } });
-  } catch { return json({ message: 'Não foi possível consultar o CEP agora. Tente novamente ou preencha manualmente.' }, 503); }
+    const cached = await readCepCache(postalCode);
+    if (cached) return json({ data: cached });
+    const data = await requestCepFromProvider(postalCode);
+    if (!data) { diagnoseCep('not_found'); return json({ message: 'CEP não encontrado. Confira o número ou preencha o endereço manualmente.' }, 404); }
+    const cacheWrite = writeCepCache(postalCode, data);
+    if (context) context.waitUntil(cacheWrite); else await cacheWrite;
+    return json({ data });
+  } catch (error) {
+    if (error instanceof CepProviderError) diagnoseCep(error.reason, error.providerStatus);
+    else diagnoseCep('provider_network');
+    return json({ message: 'Consulta de CEP temporariamente indisponível. Tente novamente em instantes ou preencha manualmente.' }, 503);
+  }
 };
 
 const route = async (request: Request, env: Env, context: ExecutionContext): Promise<Response> => {
@@ -294,7 +360,7 @@ const route = async (request: Request, env: Env, context: ExecutionContext): Pro
     return env.ASSETS.fetch(request);
   }
   if (request.method === 'GET' && url.pathname === '/api/config') return handleConfig(env);
-  if (request.method === 'GET' && url.pathname === '/api/cep') return handleCep(request, env);
+  if (request.method === 'GET' && url.pathname === '/api/cep') return handleCep(request, env, context);
   if (request.method === 'POST' && url.pathname === '/api/media/session') return handleCreateMediaSession(request, env);
   if (request.method === 'PUT' && url.pathname === '/api/media/uploads') return handleMediaUpload(request, env);
   const mediaDelete = url.pathname.match(/^\/api\/media\/uploads\/([0-9a-f-]{36})$/i);
