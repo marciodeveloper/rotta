@@ -13,6 +13,16 @@ const fillIdentification = async (page: Page): Promise<void> => {
   await page.locator('[name="short_description"]').fill('Café regional com produtos artesanais e atendimento local.');
 };
 
+const reachAddressStep = async (page: Page): Promise<void> => {
+  await fillIdentification(page);
+  await page.locator('[data-step="1"] [data-next]').click();
+  await page.locator('[name="responsible_name"]').fill('Maria de Teste');
+  await page.locator('[name="email"]').fill('contato@example.test');
+  await page.locator('[name="phone"]').fill('24999998888');
+  await page.locator('[data-step="2"] [data-next]').click();
+  await expect(page.locator('#step-3-title')).toBeFocused();
+};
+
 const reachReview = async (page: Page): Promise<void> => {
   await fillIdentification(page);
   await page.getByRole('button', { name: /Continuar/ }).click();
@@ -75,6 +85,11 @@ test('valida CNPJ e CPF inválidos sem perder o conteúdo preenchido', async ({ 
 });
 
 test('CEP desabilitado oferece preenchimento manual e não contorna a trava', async ({ page }) => {
+  await page.route('**/api/config', async (route) => {
+    const response = await route.fetch();
+    const config = await response.json() as Record<string, unknown>;
+    await route.fulfill({ response, json: { ...config, cepLookupEnabled: false } });
+  });
   await page.goto('/');
   await fillIdentification(page);
   await page.locator('[data-step="1"] [data-next]').click();
@@ -87,6 +102,81 @@ test('CEP desabilitado oferece preenchimento manual e não contorna a trava', as
   await expect(page.locator('[data-cep-button]')).toBeDisabled();
   await expect(page.locator('[data-cep-status]')).toContainText('preencha manualmente');
   await expect(page.locator('[name="street"]')).toBeEditable();
+});
+
+test('alterna modos de endereço sem exibir, focar, validar ou resumir campos inativos', async ({ page }, testInfo) => {
+  await page.goto('/');
+  await reachAddressStep(page);
+  const publicBlock = page.locator('[data-public-address]');
+  const serviceBlock = page.locator('[data-service-area]');
+
+  await expect(page.locator('[name="address_mode"][value="public_address"]')).toBeChecked();
+  await expect(publicBlock).toBeVisible();
+  await expect(serviceBlock).toBeHidden();
+  await expect(serviceBlock).toHaveCSS('display', 'none');
+  await expect(page.locator('#field-city-service')).toBeDisabled();
+  await assertNoSeriousAccessibilityIssues(page);
+  const viewport = testInfo.project.name.startsWith('mobile') ? 'mobile' : 'desktop';
+  const skipLink = page.locator('.skip-link');
+  await skipLink.evaluate((element) => { element.hidden = true; });
+  await page.screenshot({ path: `../docs/evidence/endereco-publico-${viewport}.png`, fullPage: true });
+  await skipLink.evaluate((element) => { element.hidden = false; });
+
+  await page.locator('[name="postal_code"]').fill('27700000');
+  await page.locator('[name="street"]').fill('Rua Pública Preservada');
+  await page.locator('[name="street_number"]').fill('42');
+  await page.locator('[name="complement"]').fill('Sala 3');
+  await page.locator('[name="neighborhood"]').fill('Centro');
+  await page.locator('#field-city-public').fill('Vassouras');
+  await page.locator('#field-state-public').fill('RJ');
+
+  const serviceMode = page.locator('[name="address_mode"][value="service_area"]');
+  await serviceMode.check();
+  await expect(publicBlock).toBeHidden();
+  await expect(publicBlock).toHaveCSS('display', 'none');
+  await expect(serviceBlock).toBeVisible();
+  await expect(page.locator('[name="postal_code"]')).toBeDisabled();
+  await expect(page.locator('#field-city-service')).toBeEnabled();
+  await serviceMode.focus();
+  await page.keyboard.press('Tab');
+  await expect(page.locator('#field-city-service')).toBeFocused();
+
+  await page.locator('#field-city-service').fill('Miguel Pereira');
+  await page.locator('#field-state-service').fill('RJ');
+  await page.locator('[name="service_area"]').fill('Miguel Pereira e região');
+  await assertNoSeriousAccessibilityIssues(page);
+  await skipLink.evaluate((element) => { element.hidden = true; });
+  await page.screenshot({ path: `../docs/evidence/area-atendimento-${viewport}.png`, fullPage: true });
+  await skipLink.evaluate((element) => { element.hidden = false; });
+  await page.locator('[name="address_mode"][value="public_address"]').check();
+  await expect(page.locator('[name="street"]')).toHaveValue('Rua Pública Preservada');
+  await expect(page.locator('#field-city-service')).toHaveValue('Miguel Pereira');
+  await expect(serviceBlock).toBeHidden();
+
+  await page.locator('[name="street_number"]').fill('');
+  await page.locator('[data-step="3"] [data-next]').click();
+  await expect(page.locator('[data-field-container="street_number"] .field-error')).toBeVisible();
+  await expect(page.locator('[data-field-container="service_area"] .field-error')).toHaveCount(0);
+  await page.locator('[name="street_number"]').fill('42');
+
+  await serviceMode.check();
+  await page.locator('[name="service_area"]').fill('');
+  await page.locator('[data-step="3"] [data-next]').click();
+  await expect(page.locator('[data-field-container="service_area"] .field-error')).toBeVisible();
+  await expect(page.locator('[data-field-container="street"] .field-error')).toHaveCount(0);
+  await page.locator('[name="service_area"]').fill('Miguel Pereira e região');
+  await page.locator('[data-step="3"] [data-next]').click();
+
+  await expect(page.locator('[data-review-summary]')).toContainText('Área de atendimento');
+  await expect(page.locator('[data-review-summary]')).toContainText('Miguel Pereira / RJ — Miguel Pereira e região');
+  await expect(page.locator('[data-review-summary]')).not.toContainText('Rua Pública Preservada');
+  await page.getByRole('button', { name: 'Editar Atendimento' }).click();
+  await expect(serviceMode).toBeChecked();
+  await page.locator('[name="address_mode"][value="public_address"]').check();
+  await page.locator('[data-step="3"] [data-next]').click();
+  await expect(page.locator('[data-review-summary]')).toContainText('Endereço público');
+  await expect(page.locator('[data-review-summary]')).toContainText('Rua Pública Preservada');
+  await expect(page.locator('[data-review-summary]')).not.toContainText('Miguel Pereira e região');
 });
 
 test('CEP habilitado consulta automaticamente e preserva valor manual', async ({ page }) => {

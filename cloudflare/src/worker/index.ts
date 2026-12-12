@@ -70,7 +70,7 @@ const requestCepFromProvider = (postalCode: string): Promise<CepData | null> => 
     let result: Record<string, unknown>;
     try { result = await response.json<Record<string, unknown>>(); }
     catch { throw new CepProviderError('provider_invalid_json'); }
-    if (result.erro === true) return null;
+    if (result.erro === true || result.erro === 'true') return null;
     if (typeof result.localidade !== 'string' || !result.localidade.trim() || typeof result.uf !== 'string' || !/^[A-Z]{2}$/.test(result.uf)) throw new CepProviderError('provider_invalid_response');
     return { postal_code: postalCode, street: typeof result.logradouro === 'string' ? result.logradouro : '', neighborhood: typeof result.bairro === 'string' ? result.bairro : '', city: result.localidade, state: result.uf };
   })().finally(() => { pendingCepLookups.delete(postalCode); });

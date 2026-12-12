@@ -202,6 +202,16 @@ const installForm = (config: PublicConfig): void => {
   let pendingPayload = '';
   let pendingIdempotencyKey = crypto.randomUUID();
   const summary = document.querySelector<HTMLElement>('[data-error-summary]');
+  const syncAddressMode = (): void => {
+    const serviceMode = form.querySelector<HTMLInputElement>('[name="address_mode"]:checked')?.value === 'service_area';
+    const publicBlock = form.querySelector<HTMLElement>('[data-public-address]');
+    const serviceBlock = form.querySelector<HTMLElement>('[data-service-area]');
+    if (!publicBlock || !serviceBlock) return;
+    publicBlock.hidden = serviceMode;
+    serviceBlock.hidden = !serviceMode;
+    publicBlock.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input,textarea,select').forEach((field) => { field.disabled = serviceMode; });
+    serviceBlock.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input,textarea,select').forEach((field) => { field.disabled = !serviceMode; });
+  };
   const showStep = (nextStep: number, focusHeading = true): void => {
     step = Math.max(1, Math.min(4, nextStep));
     document.querySelectorAll<HTMLElement>('[data-step]').forEach((section) => { section.hidden = Number(section.dataset.step) !== step; });
@@ -250,14 +260,7 @@ const installForm = (config: PublicConfig): void => {
   form.addEventListener('change', (event) => {
     const target = event.target as HTMLInputElement;
     if (target.name === 'applicant_type') document.querySelector('[data-document-label]')!.textContent = target.value === 'professional' ? 'CPF' : 'CNPJ';
-    if (target.name === 'address_mode') {
-      const service = target.value === 'service_area';
-      const publicBlock = document.querySelector<HTMLElement>('[data-public-address]')!;
-      const serviceBlock = document.querySelector<HTMLElement>('[data-service-area]')!;
-      publicBlock.hidden = service; serviceBlock.hidden = !service;
-      publicBlock.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input,textarea').forEach((field) => { field.disabled = service; });
-      serviceBlock.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input,textarea').forEach((field) => { field.disabled = !service; });
-    }
+    if (target.name === 'address_mode') syncAddressMode();
   });
   const phone = form.querySelector<HTMLInputElement>('[name="phone"]');
   phone?.addEventListener('input', () => applyDigitMask(phone, formatBrazilianPhone));
@@ -323,6 +326,7 @@ const installForm = (config: PublicConfig): void => {
       if (button) { button.disabled = false; button.textContent = 'Enviar pré-cadastro'; }
     }
   });
+  syncAddressMode();
   showStep(1, false);
   if (config.mediaUploadEnabled) installMediaUploads(form);
   if (config.registrationOpen && config.turnstileSiteKey) installTurnstile(config);

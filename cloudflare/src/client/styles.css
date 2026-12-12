@@ -329,6 +329,10 @@ a {
   grid-template-columns: 1fr 1fr;
   gap: 18px;
 }
+[data-public-address][hidden],
+[data-service-area][hidden] {
+  display: none;
+}
 .field-wide {
   grid-column: 1/-1;
 }
@@ -345,7 +349,7 @@ a {
   text-transform: uppercase;
 }
 .field i {
-  color: #99958b;
+  color: var(--muted);
   font-size: 9px;
   font-style: normal;
   font-weight: 500;

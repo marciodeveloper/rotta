@@ -180,18 +180,36 @@ describe('public collection gate', () => {
     } finally { warning.mockRestore(); vi.unstubAllGlobals(); }
   });
 
-  it('returns a manual-entry response for a nonexistent CEP', async () => {
+  it.each([
+    { label: 'boolean', providerError: true },
+    { label: 'string', providerError: 'true' },
+  ])('returns a manual-entry response for a nonexistent CEP with $label erro', async ({ providerError }) => {
     const cepEnv = {
       ...closedEnv, APP_ORIGIN: 'https://example.test', CEP_LOOKUP_ENABLED: 'true', DATA_HMAC_PEPPER: 'test-pepper-with-at-least-thirty-two-characters',
       DB: { prepare: () => ({ bind: () => ({ first: () => Promise.resolve({ request_count: 1 }) }) }) } as unknown as D1Database,
     };
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ erro: true }), { headers: { 'Content-Type': 'application/json' } })));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ erro: providerError }), { headers: { 'Content-Type': 'application/json' } })));
     try {
       const response = await testHandlers.handleCep(new Request('https://example.test/api/cep?postal_code=00000000', { headers: { 'Sec-Fetch-Site': 'same-origin' } }), cepEnv);
       expect(response.status).toBe(404);
       expect(await response.json()).toMatchObject({ message: expect.stringContaining('manualmente') });
       expect(warning).toHaveBeenCalledWith(expect.stringContaining('"reason":"not_found"'));
+    } finally { warning.mockRestore(); vi.unstubAllGlobals(); }
+  });
+
+  it('distinguishes a provider network failure without exposing request data', async () => {
+    const cepEnv = {
+      ...closedEnv, APP_ORIGIN: 'https://example.test', CEP_LOOKUP_ENABLED: 'true', DATA_HMAC_PEPPER: 'test-pepper-with-at-least-thirty-two-characters',
+      DB: { prepare: () => ({ bind: () => ({ first: () => Promise.resolve({ request_count: 1 }) }) }) } as unknown as D1Database,
+    };
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('synthetic network failure')));
+    try {
+      const response = await testHandlers.handleCep(new Request('https://example.test/api/cep?postal_code=26900000', { headers: { 'Sec-Fetch-Site': 'same-origin' } }), cepEnv);
+      expect(response.status).toBe(503);
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining('"reason":"provider_network"'));
+      expect(warning.mock.calls.flat().join(' ')).not.toContain('26900000');
     } finally { warning.mockRestore(); vi.unstubAllGlobals(); }
   });
 
@@ -277,6 +295,27 @@ describe('public collection gate', () => {
       expect((await testHandlers.handleCep(request(), cepEnv)).status).toBe(200);
       expect(provider).toHaveBeenCalledTimes(1);
     } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('falls back to the provider when the cache is unavailable', async () => {
+    const cepEnv = {
+      ...closedEnv, APP_ORIGIN: 'https://example.test', CEP_LOOKUP_ENABLED: 'true', DATA_HMAC_PEPPER: 'test-pepper-with-at-least-thirty-two-characters',
+      DB: { prepare: () => ({ bind: () => ({ first: () => Promise.resolve({ request_count: 1 }) }) }) } as unknown as D1Database,
+    };
+    vi.stubGlobal('caches', { default: {
+      match: () => Promise.reject(new Error('synthetic cache failure')),
+      put: () => Promise.resolve(),
+    } });
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const provider = vi.fn().mockResolvedValue(new Response(JSON.stringify({ logradouro: 'Rua de Teste', bairro: 'Centro', localidade: 'Paracambi', uf: 'RJ' }), { headers: { 'Content-Type': 'application/json' } }));
+    vi.stubGlobal('fetch', provider);
+    try {
+      const response = await testHandlers.handleCep(new Request('https://example.test/api/cep?postal_code=26900000', { headers: { 'Sec-Fetch-Site': 'same-origin' } }), cepEnv);
+      expect(response.status).toBe(200);
+      expect(provider).toHaveBeenCalledTimes(1);
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining('"reason":"cache_read"'));
+      expect(warning.mock.calls.flat().join(' ')).not.toContain('26900000');
+    } finally { warning.mockRestore(); vi.unstubAllGlobals(); }
   });
 
   it('returns a clear rate-limit response before consulting the provider', async () => {
