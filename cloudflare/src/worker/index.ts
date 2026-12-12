@@ -20,18 +20,28 @@ const json = (body: unknown, status = 200): Response => new Response(JSON.string
 const neutralSuccess = (): Response => json({ message: 'Se os dados puderam ser recebidos, enviaremos uma confirmação por e-mail.' }, 202);
 const MAX_JSON_BYTES = 24_000;
 const CEP_CACHE_TTL_SECONDS = 6 * 60 * 60;
+const CEP_PROVIDER_TIMEOUT_MS = 3_000;
 
 interface CepData { postal_code: string; street: string; neighborhood: string; city: string; state: string }
-type CepFailureReason = 'timeout' | 'provider_http' | 'provider_invalid_json' | 'provider_invalid_response' | 'provider_network' | 'not_found' | 'rate_limited' | 'cache_read' | 'cache_write';
+type CepProvider = 'viacep' | 'brasilapi';
+type CepProviderFailureReason = 'timeout' | 'provider_http' | 'provider_invalid_json' | 'provider_invalid_response' | 'provider_network';
+type CepDiagnosticReason = CepProviderFailureReason | 'not_found' | 'rate_limited' | 'cache_read' | 'cache_write' | 'fallback_started' | 'fallback_succeeded' | 'lookup_unavailable';
+type CepDiagnosticResult = 'success' | 'not_found' | 'unavailable';
 
 class CepProviderError extends Error {
-  constructor(readonly reason: CepFailureReason, readonly providerStatus?: number) { super(reason); }
+  constructor(readonly provider: CepProvider, readonly reason: CepProviderFailureReason, readonly providerStatus?: number) { super(reason); }
 }
 
-const pendingCepLookups = new Map<string, Promise<CepData | null>>();
-const diagnoseCep = (reason: CepFailureReason, providerStatus?: number): void => {
+interface CepDiagnosticOptions { provider?: CepProvider; providerStatus?: number; fallback?: boolean; result?: CepDiagnosticResult }
+const diagnoseCep = (reason: CepDiagnosticReason, options: CepDiagnosticOptions = {}): void => {
   // Nunca incluir CEP, IP, headers ou corpo da resposta do provedor.
-  console.warn(JSON.stringify({ event: 'cep_lookup_diagnostic', reason, ...(providerStatus ? { provider_status: providerStatus } : {}) }));
+  console.warn(JSON.stringify({
+    event: 'cep_lookup_diagnostic', reason,
+    ...(options.provider ? { provider: options.provider } : {}),
+    ...(options.providerStatus !== undefined ? { provider_status: options.providerStatus } : {}),
+    ...(options.fallback !== undefined ? { fallback: options.fallback } : {}),
+    ...(options.result ? { result: options.result } : {}),
+  }));
 };
 
 const cepCacheRequest = async (postalCode: string): Promise<Request> => new Request(`https://cep-cache.rotta.invalid/v1/${await sha256(postalCode)}`);
@@ -55,24 +65,75 @@ const writeCepCache = async (postalCode: string, data: CepData): Promise<void> =
   } catch { diagnoseCep('cache_write'); }
 };
 
+const providerText = (value: unknown): string => typeof value === 'string' ? value.trim() : '';
+const normalizeViaCep = (postalCode: string, result: Record<string, unknown>): CepData | null => {
+  if (result.erro === true || result.erro === 'true') return null;
+  const city = providerText(result.localidade);
+  const state = providerText(result.uf).toUpperCase();
+  if (!city || !/^[A-Z]{2}$/.test(state)) throw new CepProviderError('viacep', 'provider_invalid_response');
+  return { postal_code: postalCode, street: providerText(result.logradouro), neighborhood: providerText(result.bairro), city, state };
+};
+
+const normalizeBrasilApi = (postalCode: string, result: Record<string, unknown>): CepData => {
+  const returnedPostalCode = providerText(result.cep).replace(/\D/g, '');
+  const city = providerText(result.city);
+  const state = providerText(result.state).toUpperCase();
+  if (returnedPostalCode !== postalCode || !city || !/^[A-Z]{2}$/.test(state)) throw new CepProviderError('brasilapi', 'provider_invalid_response');
+  return { postal_code: postalCode, street: providerText(result.street), neighborhood: providerText(result.neighborhood), city, state };
+};
+
+const fetchCepProvider = async (provider: CepProvider, postalCode: string): Promise<CepData | null> => {
+  const url = provider === 'viacep'
+    ? `https://viacep.com.br/ws/${encodeURIComponent(postalCode)}/json/`
+    : `https://brasilapi.com.br/api/cep/v1/${encodeURIComponent(postalCode)}`;
+  let response: Response;
+  try {
+    response = await fetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(CEP_PROVIDER_TIMEOUT_MS) });
+  } catch (error) {
+    const errorName = error instanceof DOMException ? error.name : '';
+    throw new CepProviderError(provider, errorName === 'TimeoutError' || errorName === 'AbortError' ? 'timeout' : 'provider_network');
+  }
+  if (provider === 'brasilapi' && response.status === 404) return null;
+  if (!response.ok) throw new CepProviderError(provider, 'provider_http', response.status);
+  let result: Record<string, unknown>;
+  try { result = await response.json<Record<string, unknown>>(); }
+  catch { throw new CepProviderError(provider, 'provider_invalid_json'); }
+  return provider === 'viacep' ? normalizeViaCep(postalCode, result) : normalizeBrasilApi(postalCode, result);
+};
+
+const shouldFallbackCep = (error: CepProviderError): boolean => (
+  error.reason !== 'provider_http' || (error.providerStatus !== undefined && error.providerStatus >= 500)
+);
+
+const pendingCepLookups = new Map<string, Promise<CepData | null>>();
 const requestCepFromProvider = (postalCode: string): Promise<CepData | null> => {
   const existing = pendingCepLookups.get(postalCode);
   if (existing) return existing;
   const lookup = (async (): Promise<CepData | null> => {
-    let response: Response;
     try {
-      response = await fetch(`https://viacep.com.br/ws/${encodeURIComponent(postalCode)}/json/`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(5_000) });
+      const primary = await fetchCepProvider('viacep', postalCode);
+      if (!primary) diagnoseCep('not_found', { provider: 'viacep', result: 'not_found' });
+      return primary;
     } catch (error) {
-      const errorName = error instanceof DOMException ? error.name : '';
-      throw new CepProviderError(errorName === 'TimeoutError' || errorName === 'AbortError' ? 'timeout' : 'provider_network');
+      const primaryError = error instanceof CepProviderError ? error : new CepProviderError('viacep', 'provider_network');
+      diagnoseCep(primaryError.reason, { provider: primaryError.provider, providerStatus: primaryError.providerStatus });
+      if (!shouldFallbackCep(primaryError)) {
+        diagnoseCep('lookup_unavailable', { provider: 'viacep', fallback: false, result: 'unavailable' });
+        throw primaryError;
+      }
+      diagnoseCep('fallback_started', { provider: 'brasilapi', fallback: true });
+      try {
+        const fallback = await fetchCepProvider('brasilapi', postalCode);
+        if (!fallback) diagnoseCep('not_found', { provider: 'brasilapi', fallback: true, result: 'not_found' });
+        else diagnoseCep('fallback_succeeded', { provider: 'brasilapi', fallback: true, result: 'success' });
+        return fallback;
+      } catch (fallbackError) {
+        const secondaryError = fallbackError instanceof CepProviderError ? fallbackError : new CepProviderError('brasilapi', 'provider_network');
+        diagnoseCep(secondaryError.reason, { provider: secondaryError.provider, providerStatus: secondaryError.providerStatus, fallback: true });
+        diagnoseCep('lookup_unavailable', { provider: 'brasilapi', fallback: true, result: 'unavailable' });
+        throw secondaryError;
+      }
     }
-    if (!response.ok) throw new CepProviderError('provider_http', response.status);
-    let result: Record<string, unknown>;
-    try { result = await response.json<Record<string, unknown>>(); }
-    catch { throw new CepProviderError('provider_invalid_json'); }
-    if (result.erro === true || result.erro === 'true') return null;
-    if (typeof result.localidade !== 'string' || !result.localidade.trim() || typeof result.uf !== 'string' || !/^[A-Z]{2}$/.test(result.uf)) throw new CepProviderError('provider_invalid_response');
-    return { postal_code: postalCode, street: typeof result.logradouro === 'string' ? result.logradouro : '', neighborhood: typeof result.bairro === 'string' ? result.bairro : '', city: result.localidade, state: result.uf };
   })().finally(() => { pendingCepLookups.delete(postalCode); });
   pendingCepLookups.set(postalCode, lookup);
   return lookup;
@@ -332,13 +393,12 @@ const handleCep = async (request: Request, env: Env, context?: ExecutionContext)
     const cached = await readCepCache(postalCode);
     if (cached) return json({ data: cached });
     const data = await requestCepFromProvider(postalCode);
-    if (!data) { diagnoseCep('not_found'); return json({ message: 'CEP não encontrado. Confira o número ou preencha o endereço manualmente.' }, 404); }
+    if (!data) return json({ message: 'CEP não encontrado. Confira o número ou preencha o endereço manualmente.' }, 404);
     const cacheWrite = writeCepCache(postalCode, data);
     if (context) context.waitUntil(cacheWrite); else await cacheWrite;
     return json({ data });
   } catch (error) {
-    if (error instanceof CepProviderError) diagnoseCep(error.reason, error.providerStatus);
-    else diagnoseCep('provider_network');
+    if (!(error instanceof CepProviderError)) diagnoseCep('lookup_unavailable', { result: 'unavailable' });
     return json({ message: 'Consulta de CEP temporariamente indisponível. Tente novamente em instantes ou preencha manualmente.' }, 503);
   }
 };
