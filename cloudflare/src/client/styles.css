@@ -447,6 +447,14 @@ a {
   color: var(--muted);
   font-size: 10px;
 }
+
+.address-confirmation {
+  margin-top: 1rem;
+  padding: .85rem 1rem;
+  border: 1px solid color-mix(in srgb, var(--copper) 42%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--copper) 8%, white);
+}
 .review-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

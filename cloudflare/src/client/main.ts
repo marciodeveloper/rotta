@@ -1,6 +1,19 @@
 import './styles.css';
 import { fieldsForStep, validatePreRegistration, type PreRegistrationInput, type PublicConfig, type ValidationErrors } from '../shared/domain';
 import { renderAdmin } from './admin';
+import {
+  addressFieldNames,
+  applyCepLookupFailure,
+  applyCepLookupResult,
+  beginCepLookup,
+  createCepAddressState,
+  hasMismatchedAutomaticFields,
+  prepareCepInput,
+  setManualAddressField,
+  type AddressFieldName,
+  type CepAddressState,
+  type CepLookupData,
+} from './cep-address-state';
 import { applyDigitMask, formatBrazilianPhone, formatPostalCode } from './input-masks';
 import { installMediaUploads } from './media-upload';
 
@@ -117,11 +130,14 @@ const renderForm = (config: PublicConfig): void => {
               <div class="cep-row">${inputTemplate('postal_code', 'CEP', 'inputmode="numeric" autocomplete="postal-code" maxlength="9"')}<button class="button button-secondary" type="button" data-cep-button ${config.cepLookupEnabled ? '' : 'disabled'}>Buscar CEP</button><span class="cep-status" data-cep-status role="status" aria-live="polite">${config.cepLookupEnabled ? '' : 'Consulta automática indisponível; preencha manualmente.'}</span></div>
               <div class="field-grid">
                 <label class="field field-wide" data-field-container="street"><span>Logradouro</span><input id="field-street" name="street" maxlength="180" data-address-field="street"></label>
-                ${inputTemplate('street_number', 'Número', 'maxlength="30"')}
-                ${inputTemplate('complement', 'Complemento <i>opcional</i>', 'maxlength="100"')}
+                <label class="field" data-field-container="street_number"><span>Número</span><input id="field-street_number" name="street_number" maxlength="30" data-address-field="street_number"></label>
+                <label class="field" data-field-container="complement"><span>Complemento <i>opcional</i></span><input id="field-complement" name="complement" maxlength="100" data-address-field="complement"></label>
                 <label class="field" data-field-container="neighborhood"><span>Bairro</span><input id="field-neighborhood" name="neighborhood" maxlength="120" data-address-field="neighborhood"></label>
                 <label class="field" data-field-container="city"><span>Cidade</span><input id="field-city-public" name="city" maxlength="120" data-address-field="city" required></label>
                 <label class="field" data-field-container="state"><span>UF</span><input id="field-state-public" name="state" maxlength="2" data-address-field="state" required></label>
+              </div>
+              <div class="address-confirmation" data-address-confirmation data-field-container="address_confirmation" hidden>
+                <label class="check-field"><input type="checkbox" data-address-confirm><span>Revisei os campos preservados e confirmo que correspondem ao CEP informado.</span></label>
               </div>
               <input type="hidden" name="google_place_id"><input type="hidden" name="latitude"><input type="hidden" name="longitude">
             </div>
@@ -202,6 +218,24 @@ const installForm = (config: PublicConfig): void => {
   let pendingPayload = '';
   let pendingIdempotencyKey = crypto.randomUUID();
   const summary = document.querySelector<HTMLElement>('[data-error-summary]');
+  const cepState = cepStateFor(form);
+  const confirmation = form.querySelector<HTMLInputElement>('[data-address-confirm]');
+  const syncAddressFields = (): void => {
+    addressFieldNames.forEach((field) => {
+      const element = form.querySelector<HTMLInputElement>(`[data-address-field="${field}"]`);
+      const fieldState = cepState.address.fields[field];
+      if (!element) return;
+      element.value = fieldState.value;
+      element.dataset.valueOrigin = fieldState.origin;
+      if (fieldState.sourceCep) element.dataset.cepSource = fieldState.sourceCep;
+      else delete element.dataset.cepSource;
+    });
+  };
+  const renderAddressConfirmation = (): void => {
+    const container = form.querySelector<HTMLElement>('[data-address-confirmation]');
+    const serviceMode = form.querySelector<HTMLInputElement>('[name="address_mode"]:checked')?.value === 'service_area';
+    if (container) container.hidden = serviceMode || !cepState.address.manualConfirmationRequired;
+  };
   const syncAddressMode = (): void => {
     const serviceMode = form.querySelector<HTMLInputElement>('[name="address_mode"]:checked')?.value === 'service_area';
     const publicBlock = form.querySelector<HTMLElement>('[data-public-address]');
@@ -211,6 +245,7 @@ const installForm = (config: PublicConfig): void => {
     serviceBlock.hidden = !serviceMode;
     publicBlock.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input,textarea,select').forEach((field) => { field.disabled = serviceMode; });
     serviceBlock.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input,textarea,select').forEach((field) => { field.disabled = !serviceMode; });
+    renderAddressConfirmation();
   };
   const showStep = (nextStep: number, focusHeading = true): void => {
     step = Math.max(1, Math.min(4, nextStep));
@@ -246,7 +281,13 @@ const installForm = (config: PublicConfig): void => {
   const validateStep = (): boolean => {
     const allErrors = validatePreRegistration(formValues(form));
     const allowed = new Set(fieldsForStep(step));
-    const errors = Object.fromEntries(Object.entries(allErrors).filter(([field]) => allowed.has(field)));
+    const errors: ValidationErrors = Object.fromEntries(Object.entries(allErrors).filter(([field]) => allowed.has(field)));
+    const publicAddress = form.querySelector<HTMLInputElement>('[name="address_mode"]:checked')?.value === 'public_address';
+    if (step === 3 && publicAddress && hasMismatchedAutomaticFields(cepState.address)) {
+      errors.address_confirmation = 'Consulte novamente o CEP antes de revisar o endereço.';
+    } else if (step === 3 && publicAddress && cepState.address.manualConfirmationRequired && !confirmation?.checked) {
+      errors.address_confirmation = 'Confirme que os campos manuais preservados correspondem ao CEP informado.';
+    }
     if (Object.keys(errors).length) { showErrors(errors); return false; }
     clearErrors(); return true;
   };
@@ -268,30 +309,40 @@ const installForm = (config: PublicConfig): void => {
   postalCode?.addEventListener('input', () => {
     applyDigitMask(postalCode, formatPostalCode);
     const digits = postalCode.value.replace(/\D/g, '');
-    const state = cepStateFor(form);
-    if (state.timer) window.clearTimeout(state.timer);
-    if (state.activeCep && state.activeCep !== digits) {
-      state.sequence += 1;
-      state.controller?.abort();
-      state.controller = undefined;
-      state.active = undefined;
-      state.activeCep = undefined;
+    if (cepState.timer) window.clearTimeout(cepState.timer);
+    const changed = prepareCepInput(cepState.address, digits);
+    if (changed) {
+      cepState.lastAutoAttemptCep = undefined;
+      syncAddressFields();
+      if (cepState.address.manualConfirmationRequired && confirmation) confirmation.checked = false;
+      renderAddressConfirmation();
+    }
+    if (cepState.activeCep && cepState.activeCep !== digits) {
+      cepState.sequence += 1;
+      cepState.controller?.abort();
+      cepState.controller = undefined;
+      cepState.active = undefined;
+      cepState.activeCep = undefined;
       const button = form.querySelector<HTMLButtonElement>('[data-cep-button]');
       if (button) { delete button.dataset.loading; button.disabled = false; button.textContent = 'Buscar CEP'; }
-      if (digits.length !== 8) {
-        const status = form.querySelector<HTMLElement>('[data-cep-status]');
-        if (status) status.textContent = 'Informe um CEP com 8 dígitos ou preencha o endereço manualmente.';
-      }
     }
     if (digits.length !== 8) {
+      const status = form.querySelector<HTMLElement>('[data-cep-status]');
+      if (status) status.textContent = 'Informe um CEP com 8 dígitos ou preencha o endereço manualmente.';
       return;
     }
-    if (config.cepLookupEnabled && postalCode.dataset.lastLookup !== digits) {
-      state.timer = window.setTimeout(() => { void lookupCep(form); }, 400);
+    if (config.cepLookupEnabled && cepState.lastAutoAttemptCep !== digits) {
+      cepState.lastAutoAttemptCep = digits;
+      cepState.timer = window.setTimeout(() => { void lookupCep(form); }, 400);
     }
   });
   form.querySelectorAll<HTMLInputElement>('[data-address-field]').forEach((field) => field.addEventListener('input', (event) => {
-    if ((event as InputEvent).isTrusted) { field.dataset.userEdited = 'true'; delete field.dataset.cepFilled; }
+    if (!(event as InputEvent).isTrusted) return;
+    setManualAddressField(cepState.address, field.dataset.addressField as AddressFieldName, field.value.trim());
+    field.dataset.valueOrigin = field.value.trim() ? 'manual' : 'empty';
+    delete field.dataset.cepSource;
+    if (cepState.address.manualConfirmationRequired && confirmation) confirmation.checked = false;
+    renderAddressConfirmation();
   }));
   form.querySelector('[data-cep-button]')?.addEventListener('click', () => {
     const state = cepStateFor(form);
@@ -332,36 +383,51 @@ const installForm = (config: PublicConfig): void => {
   if (config.registrationOpen && config.turnstileSiteKey) installTurnstile(config);
 };
 
-interface CepLookupData { postal_code: string; street: string; neighborhood: string; city: string; state: string }
 interface CepLookupState {
   timer?: number;
   controller?: AbortController;
   activeCep?: string;
   active?: Promise<void>;
+  lastAutoAttemptCep?: string;
   sequence: number;
   cache: Map<string, CepLookupData>;
+  address: CepAddressState;
 }
 
 const cepLookupStates = new WeakMap<HTMLFormElement, CepLookupState>();
 const cepStateFor = (form: HTMLFormElement): CepLookupState => {
   const existing = cepLookupStates.get(form);
   if (existing) return existing;
-  const state: CepLookupState = { sequence: 0, cache: new Map() };
+  const state: CepLookupState = { sequence: 0, cache: new Map(), address: createCepAddressState() };
   cepLookupStates.set(form, state);
   return state;
 };
 
-const applyCepResult = (form: HTMLFormElement, input: HTMLInputElement, postalCode: string, data: CepLookupData): void => {
-  (['street', 'neighborhood', 'city', 'state'] as const).forEach((field) => {
+const syncCepAddressToForm = (form: HTMLFormElement, state: CepAddressState): void => {
+  addressFieldNames.forEach((field) => {
     const element = form.querySelector<HTMLInputElement>(`[data-address-field="${field}"]`);
-    const nextValue = data[field] ?? '';
-    if (element && nextValue && (!element.value || element.dataset.cepFilled === 'true') && element.dataset.userEdited !== 'true') {
-      element.value = nextValue;
-      element.dataset.cepFilled = 'true';
-    }
+    const fieldState = state.fields[field];
+    if (!element) return;
+    element.value = fieldState.value;
+    element.dataset.valueOrigin = fieldState.origin;
+    if (fieldState.sourceCep) element.dataset.cepSource = fieldState.sourceCep;
+    else delete element.dataset.cepSource;
   });
+  const confirmationContainer = form.querySelector<HTMLElement>('[data-address-confirmation]');
+  if (confirmationContainer) confirmationContainer.hidden = !state.manualConfirmationRequired;
+};
+
+const applyCepResult = (form: HTMLFormElement, input: HTMLInputElement, postalCode: string, data: CepLookupData): void => {
+  const state = cepStateFor(form);
+  applyCepLookupResult(state.address, postalCode, data);
+  syncCepAddressToForm(form, state.address);
   input.value = `${postalCode.slice(0, 5)}-${postalCode.slice(5)}`;
-  input.dataset.lastLookup = postalCode;
+};
+
+const cepSuccessMessage = (state: CepAddressState): string => {
+  if (state.manualConfirmationRequired) return 'CEP localizado. Revise os campos manuais preservados e confirme a correspondência.';
+  if (state.lookupStatus === 'partial') return 'CEP localizado. Complete os campos de endereço que não foram fornecidos.';
+  return 'Dados do CEP preenchidos. Revise o endereço e informe o número.';
 };
 
 const lookupCep = (form: HTMLFormElement): Promise<void> => {
@@ -378,7 +444,7 @@ const lookupCep = (form: HTMLFormElement): Promise<void> => {
   const cached = state.cache.get(postalCode);
   if (cached) {
     applyCepResult(form, input, postalCode, cached);
-    if (status) status.textContent = 'Endereço preenchido. Revise antes de continuar.';
+    if (status) status.textContent = cepSuccessMessage(state.address);
     return Promise.resolve();
   }
   if (state.activeCep === postalCode && state.active) return state.active;
@@ -387,21 +453,33 @@ const lookupCep = (form: HTMLFormElement): Promise<void> => {
   const sequence = ++state.sequence;
   state.controller = controller;
   state.activeCep = postalCode;
+  beginCepLookup(state.address, postalCode);
   if (button) { button.dataset.loading = 'true'; button.disabled = true; button.textContent = 'Buscando…'; }
   if (status) status.textContent = 'Consultando CEP…';
   const lookup = (async (): Promise<void> => {
     try {
       const response = await fetch(`/api/cep?postal_code=${encodeURIComponent(postalCode)}`, { headers: { Accept: 'application/json' }, signal: controller.signal });
-      const payload = await response.json() as { data?: CepLookupData; message?: string };
-      if (!response.ok || !payload.data) throw new Error(payload.message || 'Não foi possível consultar o CEP. Preencha manualmente.');
+      let payload: { data?: CepLookupData; message?: string } = {};
+      try { payload = await response.json() as typeof payload; } catch { /* resposta inválida é indisponibilidade */ }
       if (sequence !== state.sequence) return;
+      if (!response.ok || !payload.data) {
+        const failure = response.status === 404 ? 'not_found' : 'unavailable';
+        applyCepLookupFailure(state.address, postalCode, failure);
+        syncCepAddressToForm(form, state.address);
+        if (status) status.textContent = failure === 'not_found'
+          ? 'CEP não encontrado. Confira o número ou preencha o endereço manualmente.'
+          : 'Consulta de CEP indisponível agora. Seus dados manuais foram preservados; preencha ou revise o endereço.';
+        return;
+      }
       state.cache.set(postalCode, payload.data);
       applyCepResult(form, input, postalCode, payload.data);
-      if (status) status.textContent = 'Endereço preenchido. Revise antes de continuar.';
+      if (status) status.textContent = cepSuccessMessage(state.address);
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return;
       if (sequence === state.sequence && status) {
-        status.textContent = error instanceof Error && error.message ? error.message : 'Não foi possível consultar o CEP. Preencha manualmente.';
+        applyCepLookupFailure(state.address, postalCode, 'unavailable');
+        syncCepAddressToForm(form, state.address);
+        status.textContent = 'Consulta de CEP indisponível agora. Seus dados manuais foram preservados; preencha ou revise o endereço.';
       }
     } finally {
       if (sequence === state.sequence) {
