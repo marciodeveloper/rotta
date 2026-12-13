@@ -49,6 +49,10 @@ As capturas aprovadas ficam em `../docs/evidence/`. O parecer detalhado está em
 
 `EMAIL_DELIVERY_ENABLED=false` é uma trava independente e fail-closed. Com ela fechada, o cadastro ainda cria o token e a mensagem `pending` na outbox, mas nem o `waitUntil` nem o cron chamam o Resend, mesmo que uma credencial exista no ambiente. Uma homologação de envio exige mudar explicitamente essa flag para `true`, usar remetente validado e caixa controlada, e receber autorização separada.
 
+## Retenção
+
+O cron existente também executa, no máximo uma vez por dia, a eliminação fail-closed dos pré-cadastros que completaram 180 dias. Relacionamentos D1 são removidos por cascata, avisos históricos são preservados e conservações excepcionais precisam ser formalizadas. Configuração, operação e limitações de recuperação estão em [`../docs/cloudflare-retention-180-days.md`](../docs/cloudflare-retention-180-days.md).
+
 ## Segredos
 
 Copie `.dev.vars.example` para `.dev.vars` somente no ambiente local. Em uma homologação Cloudflare futura, cadastre `TURNSTILE_SECRET_KEY`, `DATA_HMAC_PEPPER`, `DATA_ENCRYPTION_KEY`, `RESEND_API_KEY` e, no staging, `STAGING_AUTH_PASSWORD` como secrets do Worker. Nunca use variáveis `VITE_*` para esses valores.

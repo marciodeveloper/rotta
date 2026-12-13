@@ -17,6 +17,8 @@ export interface Env {
   CONFIRMATION_TTL_MINUTES: string;
   RESEND_API_KEY: string;
   EMAIL_DELIVERY_ENABLED?: string;
+  RETENTION_CLEANUP_ENABLED?: string;
+  PRE_REGISTRATION_RETENTION_DAYS?: string;
   RESEND_DAILY_LIMIT: string;
   RESEND_FROM: string;
   STAGING_AUTH_ENABLED?: string;

@@ -3,6 +3,7 @@ import { decryptString, encryptString, randomToken, sensitiveHashes, sha256 } fr
 import { deliverOutboxMessage, dispatchPendingOutbox } from './email';
 import { verifyTurnstile } from './turnstile';
 import { authorizeAdmin, handleAdminDetail, handleAdminList } from './admin';
+import { runPreRegistrationRetention } from './retention';
 import { cleanupOrphanedMedia, handleAdminMediaList, handleAdminMediaObject, handleCreateMediaSession, handleMediaDelete, handleMediaUpload, resolveMediaAttachment } from './media';
 import type { Env, PrivacyNoticeRow } from './types';
 
@@ -439,10 +440,11 @@ const route = async (request: Request, env: Env, context: ExecutionContext): Pro
 };
 
 const runScheduled = (env: Env, context: ExecutionContext): void => {
-  // Fechar a coleta suspende envios, mas não a remoção segura de registros
-  // operacionais expirados que não contêm os dados do pré-cadastro.
+  // Fechar a coleta suspende envios, mas a retenção dos dados já armazenados
+  // continua sendo cumprida de forma independente e fail-closed.
   if (env.COLLECTION_ENABLED === 'true') context.waitUntil(dispatchPendingOutbox(env));
   if (env.MEDIA_BUCKET) context.waitUntil(cleanupOrphanedMedia(env));
+  context.waitUntil(runPreRegistrationRetention(env).then(() => undefined));
   context.waitUntil(env.DB.prepare('DELETE FROM rate_limits WHERE expires_at < CURRENT_TIMESTAMP').run().then(() => undefined));
   context.waitUntil(env.DB.prepare('DELETE FROM idempotency_keys WHERE expires_at < CURRENT_TIMESTAMP').run().then(() => undefined));
   context.waitUntil(env.DB.prepare("DELETE FROM resend_daily_quotas WHERE quota_day < date('now', '-7 days')").run().then(() => undefined));

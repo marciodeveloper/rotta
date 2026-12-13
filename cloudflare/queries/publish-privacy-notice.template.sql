@@ -1,13 +1,12 @@
 -- TEMPLATE: não executar sem substituir todos os marcadores e obter aprovação formal.
 -- COLLECTION_ENABLED deve permanecer false durante esta operação.
-BEGIN TRANSACTION;
-
-UPDATE privacy_notices SET is_current = 0, updated_at = CURRENT_TIMESTAMP WHERE is_current = 1;
+-- Este modelo fail-closed prepara a primeira publicação: não substitui um aviso
+-- vigente. Para uma revisão futura, deve existir procedimento próprio de troca.
 
 INSERT INTO privacy_notices (
   id, version, title, content, controller_name, contact_email, purpose,
   legal_basis, retention_days, is_current, status, published_at
-) VALUES (
+) SELECT
   'SUBSTITUIR_UUID',
   'SUBSTITUIR_VERSAO_APROVADA',
   'Aviso de privacidade do pré-cadastro ROTTA',
@@ -20,9 +19,8 @@ INSERT INTO privacy_notices (
   1,
   'published',
   CURRENT_TIMESTAMP
-);
-
-COMMIT;
+WHERE NOT EXISTS (SELECT 1 FROM privacy_notices WHERE is_current = 1)
+  AND NOT EXISTS (SELECT 1 FROM privacy_notices WHERE version = 'SUBSTITUIR_VERSAO_APROVADA');
 
 -- Verificação obrigatória antes de qualquer proposta de abertura:
 SELECT version, controller_name, contact_email, purpose, legal_basis, retention_days, status, is_current
