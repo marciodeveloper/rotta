@@ -209,6 +209,7 @@ const handleConfig = async (env: Env): Promise<Response> => {
   const blockedReason = registrationOpen ? null : !collectionEnabled ? 'collection_disabled' : !published ? 'privacy_not_approved' : 'turnstile_unconfigured';
   return json({
     registrationOpen,
+    emailDeliveryEnabled: env.EMAIL_DELIVERY_ENABLED === 'true' && Boolean(env.RESEND_API_KEY) && Boolean(env.RESEND_FROM),
     cepLookupEnabled: env.CEP_LOOKUP_ENABLED === 'true',
     mediaUploadEnabled: registrationOpen && env.MEDIA_UPLOAD_ENABLED === 'true' && Boolean(env.MEDIA_BUCKET),
     blockedReason,

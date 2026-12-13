@@ -16,6 +16,7 @@ import {
 } from './cep-address-state';
 import { applyDigitMask, formatBrazilianPhone, formatPostalCode } from './input-masks';
 import { installMediaUploads } from './media-upload';
+import { receivedMessage } from './received-message';
 
 const brandLockup = new URL('../../../assets/brand/rotta-lockup.svg', import.meta.url).href;
 const brandMark = new URL('../../../assets/brand/rotta-mark.svg', import.meta.url).href;
@@ -26,6 +27,7 @@ document.querySelectorAll<HTMLImageElement>('[data-brand-mark]').forEach((image)
 
 const fallbackConfig: PublicConfig = {
   registrationOpen: false,
+  emailDeliveryEnabled: false,
   cepLookupEnabled: false,
   mediaUploadEnabled: false,
   blockedReason: 'privacy_not_approved',
@@ -369,7 +371,7 @@ const installForm = (config: PublicConfig): void => {
         return;
       }
       if (!response.ok) throw new Error(payload.message ?? 'request_failed');
-      renderReceived();
+      renderReceived(config.emailDeliveryEnabled);
     } catch {
       showErrors({ request: 'Não foi possível enviar agora. Tente novamente sem alterar os dados.' });
     } finally {
@@ -501,8 +503,9 @@ const installTurnstile = (config: PublicConfig): void => {
   const script = document.createElement('script'); script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js'; script.async = true; script.defer = true; document.head.append(script);
 };
 
-const renderReceived = (): void => {
-  main.innerHTML = `<section class="message-page"><article class="message-card"><div class="message-icon">✓</div><span class="form-kicker">Pré-cadastro recebido</span><h1>Confira seu e-mail.</h1><p>Se os dados puderam ser recebidos, enviamos um link para confirmar o endereço informado.</p><p class="message-note">A resposta é deliberadamente neutra para proteger cadastros existentes.</p><a class="button button-primary" href="/">Voltar ao início</a></article></section>`;
+const renderReceived = (emailDeliveryEnabled: boolean): void => {
+  const message = receivedMessage(emailDeliveryEnabled);
+  main.innerHTML = `<section class="message-page"><article class="message-card"><div class="message-icon">✓</div><span class="form-kicker">Pré-cadastro recebido</span><h1>${escapeHtml(message.title)}</h1><p>${escapeHtml(message.description)}</p><p class="message-note">A resposta é deliberadamente neutra para proteger cadastros existentes.</p><a class="button button-primary" href="/">Voltar ao início</a></article></section>`;
 };
 
 const renderConfirmation = (token: string): void => {

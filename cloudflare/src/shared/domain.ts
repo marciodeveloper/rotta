@@ -58,6 +58,7 @@ export interface PrivacyNoticePublic {
 
 export interface PublicConfig {
   registrationOpen: boolean;
+  emailDeliveryEnabled: boolean;
   cepLookupEnabled: boolean;
   mediaUploadEnabled: boolean;
   blockedReason: 'collection_disabled' | 'privacy_not_approved' | 'turnstile_unconfigured' | null;

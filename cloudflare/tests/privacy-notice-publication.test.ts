@@ -58,7 +58,17 @@ describe('publicação local do aviso privacy-2026.01', () => {
       waitUntil: () => undefined, passThroughOnException: () => undefined, props: {},
     } as unknown as ExecutionContext);
     expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ registrationOpen: false, blockedReason: 'collection_disabled' });
+    expect(await response.json()).toMatchObject({ registrationOpen: false, emailDeliveryEnabled: false, blockedReason: 'collection_disabled' });
+
+    const enabledResponse = await worker.fetch(new Request('https://example.test/api/config'), {
+      ...env,
+      EMAIL_DELIVERY_ENABLED: 'true',
+      RESEND_API_KEY: 'test-only',
+      RESEND_FROM: 'ROTTA <controlled@example.test>',
+    }, {
+      waitUntil: () => undefined, passThroughOnException: () => undefined, props: {},
+    } as unknown as ExecutionContext);
+    expect(await enabledResponse.json()).toMatchObject({ emailDeliveryEnabled: true });
   });
 
   it('rejeita um segundo aviso vigente e publicação sem retenção positiva', async () => {
