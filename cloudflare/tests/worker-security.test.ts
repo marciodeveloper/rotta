@@ -452,6 +452,16 @@ describe('public collection gate', () => {
     await expect(dispatchPendingOutbox(closedEnv)).resolves.toBeUndefined();
   });
 
+  it('does not inspect or deliver the outbox when external email is explicitly disabled', async () => {
+    await expect(dispatchPendingOutbox({
+      ...closedEnv,
+      COLLECTION_ENABLED: 'true',
+      EMAIL_DELIVERY_ENABLED: 'false',
+      RESEND_API_KEY: 'credential-present-but-disabled',
+      RESEND_FROM: 'ROTTA <controlled@example.test>',
+    })).resolves.toBeUndefined();
+  });
+
   it('keeps safe scheduled maintenance active while suppressing outbox delivery', async () => {
     const statements: string[] = [];
     const pending: Promise<unknown>[] = [];

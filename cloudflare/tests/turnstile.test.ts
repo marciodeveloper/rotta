@@ -35,4 +35,12 @@ describe('Turnstile backend verification', () => {
     expect(await verifyTurnstile('x'.repeat(2049), request, env)).toBe(false);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ['provider HTTP failure', new Response('unavailable', { status: 503 })],
+    ['invalid provider JSON', new Response('{invalid', { status: 200, headers: { 'Content-Type': 'application/json' } })],
+  ])('fails closed on %s', async (_label, response) => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(response));
+    await expect(verifyTurnstile('opaque-token', request, env)).resolves.toBe(false);
+  });
 });

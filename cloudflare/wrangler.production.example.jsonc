@@ -34,6 +34,7 @@
     "CONFIRMATION_TTL_MINUTES": "60",
     "DATA_HMAC_KEY_VERSION": "production-v1",
     "DATA_ENCRYPTION_KEY_VERSION": "production-v1",
+    "EMAIL_DELIVERY_ENABLED": "false",
     "RESEND_DAILY_LIMIT": "90",
     "RESEND_FROM": "ROTTA <nao-responda@DOMINIO_VERIFICADO>",
     "STAGING_AUTH_ENABLED": "false",

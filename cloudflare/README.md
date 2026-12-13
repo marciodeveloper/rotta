@@ -45,6 +45,10 @@ npm run test:e2e
 
 As capturas aprovadas ficam em `../docs/evidence/`. O parecer detalhado está em [`../docs/cloudflare-homologation-report.md`](../docs/cloudflare-homologation-report.md).
 
+## Entrega de e-mail
+
+`EMAIL_DELIVERY_ENABLED=false` é uma trava independente e fail-closed. Com ela fechada, o cadastro ainda cria o token e a mensagem `pending` na outbox, mas nem o `waitUntil` nem o cron chamam o Resend, mesmo que uma credencial exista no ambiente. Uma homologação de envio exige mudar explicitamente essa flag para `true`, usar remetente validado e caixa controlada, e receber autorização separada.
+
 ## Segredos
 
 Copie `.dev.vars.example` para `.dev.vars` somente no ambiente local. Em uma homologação Cloudflare futura, cadastre `TURNSTILE_SECRET_KEY`, `DATA_HMAC_PEPPER`, `DATA_ENCRYPTION_KEY`, `RESEND_API_KEY` e, no staging, `STAGING_AUTH_PASSWORD` como secrets do Worker. Nunca use variáveis `VITE_*` para esses valores.

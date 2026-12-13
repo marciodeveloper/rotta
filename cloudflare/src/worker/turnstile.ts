@@ -16,7 +16,9 @@ export const verifyTurnstile = async (token: string, request: Request, env: Env)
     return false;
   }
   if (!response.ok) return false;
-  const result = await response.json<TurnstileResult>();
+  let result: TurnstileResult;
+  try { result = await response.json<TurnstileResult>(); }
+  catch { return false; }
   const challengedAt = result.challenge_ts ? Date.parse(result.challenge_ts) : Number.NaN;
   const age = Date.now() - challengedAt;
 

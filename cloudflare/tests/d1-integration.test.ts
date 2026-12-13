@@ -18,6 +18,7 @@ const baseVars = {
   CONFIRMATION_TTL_MINUTES: '60',
   DATA_HMAC_KEY_VERSION: 'test-v2',
   DATA_ENCRYPTION_KEY_VERSION: 'test-v2',
+  EMAIL_DELIVERY_ENABLED: 'false',
   RESEND_DAILY_LIMIT: '90',
   RESEND_FROM: '',
 };
@@ -142,7 +143,7 @@ describe('D1 critical flows', () => {
   it('completes synthetic registration, mocked email, confirmation and protected admin listing', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
-    const mailEnv = { ...env, RESEND_API_KEY: 'test-only', RESEND_FROM: 'ROTTA <controlled@example.test>' };
+    const mailEnv = { ...env, EMAIL_DELIVERY_ENABLED: 'true', RESEND_API_KEY: 'test-only', RESEND_FROM: 'ROTTA <controlled@example.test>' };
     const run = context();
     const created = await testHandlers.handleCreate(createRequest(payload()), mailEnv, run.execution, async () => true);
     expect(created.status).toBe(202);
@@ -202,6 +203,74 @@ describe('D1 critical flows', () => {
     expect((await env.DB.prepare('SELECT COUNT(*) AS count FROM pre_registration_status_histories').first<{ count: number }>())?.count).toBe(1);
     expect((await env.DB.prepare('SELECT COUNT(*) AS count FROM email_confirmation_tokens').first<{ count: number }>())?.count).toBe(1);
     expect((await env.DB.prepare('SELECT COUNT(*) AS count FROM email_outbox_messages').first<{ count: number }>())?.count).toBe(1);
+  });
+
+  it('prepares the first synthetic D1 registration without external email delivery', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const safeEnv = {
+      ...env,
+      EMAIL_DELIVERY_ENABLED: 'false',
+      RESEND_API_KEY: 'credential-present-but-explicitly-disabled',
+      RESEND_FROM: 'ROTTA <controlled@example.test>',
+    };
+    const run = context();
+    const response = await testHandlers.handleCreate(createRequest(payload()), safeEnv, run.execution, async () => true);
+    expect(response.status).toBe(202);
+    await Promise.all(run.pending);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const registration = await env.DB.prepare(`SELECT id, document_encrypted, document_hash_v2, email_encrypted,
+      email_hash_v2, phone_encrypted, phone_hash_v2, business_name, city, state, status,
+      privacy_notice_version, source FROM pre_registrations LIMIT 1`).first<{
+        id: string; document_encrypted: string; document_hash_v2: string; email_encrypted: string;
+        email_hash_v2: string; phone_encrypted: string; phone_hash_v2: string; business_name: string;
+        city: string; state: string; status: string; privacy_notice_version: string; source: string;
+      }>();
+    expect(registration).toMatchObject({
+      business_name: 'Café do Vale', city: 'Vassouras', state: 'RJ',
+      status: 'pending_email_confirmation', privacy_notice_version: 'test-2026.01',
+      source: 'cloudflare_prelaunch_web',
+    });
+    expect(registration?.document_encrypted).toMatch(/^v2\./);
+    expect(registration?.email_encrypted).toMatch(/^v2\./);
+    expect(registration?.phone_encrypted).toMatch(/^v2\./);
+    expect(registration?.document_encrypted).not.toContain('11222333000181');
+    expect(registration?.email_encrypted).not.toContain('contato@example.test');
+    expect(registration?.phone_encrypted).not.toContain('24999998888');
+    expect(registration?.document_hash_v2).toMatch(/^[0-9a-f]{64}$/);
+    expect(registration?.email_hash_v2).toMatch(/^[0-9a-f]{64}$/);
+    expect(registration?.phone_hash_v2).toMatch(/^[0-9a-f]{64}$/);
+
+    const [history, token, outbox, quota] = await Promise.all([
+      env.DB.prepare('SELECT from_status, to_status FROM pre_registration_status_histories WHERE pre_registration_id = ?1').bind(registration!.id).first<{ from_status: string | null; to_status: string }>(),
+      env.DB.prepare('SELECT token_hash, is_active, used_at FROM email_confirmation_tokens WHERE pre_registration_id = ?1').bind(registration!.id).first<{ token_hash: string; is_active: number; used_at: string | null }>(),
+      env.DB.prepare('SELECT status, attempts, email_encrypted, confirmation_token_encrypted FROM email_outbox_messages WHERE pre_registration_id = ?1').bind(registration!.id).first<{ status: string; attempts: number; email_encrypted: string; confirmation_token_encrypted: string }>(),
+      env.DB.prepare('SELECT COUNT(*) AS count FROM resend_daily_quotas').first<{ count: number }>(),
+    ]);
+    expect(history).toEqual({ from_status: null, to_status: 'pending_email_confirmation' });
+    expect(token).toMatchObject({ is_active: 1, used_at: null });
+    expect(token?.token_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(outbox).toMatchObject({ status: 'pending', attempts: 0 });
+    expect(outbox?.email_encrypted).toMatch(/^v2\./);
+    expect(outbox?.confirmation_token_encrypted).toMatch(/^v2\./);
+    expect(quota?.count).toBe(0);
+
+    const adminEnv = { ...safeEnv, STAGING_AUTH_ENABLED: 'true', STAGING_AUTH_USERNAME: 'rotta-hml', STAGING_AUTH_PASSWORD: 'admin-test-password', ADMIN_AUTH_MODE: 'staging_basic' };
+    const authorization = `Basic ${btoa('rotta-hml:admin-test-password')}`;
+    const listResponse = await handleAdminList(new Request(`${origin}/api/admin/pre-registrations`, { headers: { Authorization: authorization } }), adminEnv);
+    const listPayload = await listResponse.json() as { data: Array<Record<string, unknown>>; pagination: { total: number } };
+    expect(listResponse.status).toBe(200);
+    expect(listPayload.pagination.total).toBe(1);
+    expect(listPayload.data[0]).toMatchObject({ business_name: 'Café do Vale', city: 'Vassouras', state: 'RJ', status: 'pending_email_confirmation' });
+    expect(JSON.stringify(listPayload)).not.toContain('contato@example.test');
+
+    const detailResponse = await handleAdminDetail(new Request(`${origin}/api/admin/pre-registrations/${registration!.id}`, { headers: { Authorization: authorization } }), adminEnv, registration!.id);
+    expect(detailResponse.status).toBe(200);
+    expect(await detailResponse.json()).toMatchObject({ data: {
+      business_name: 'Café do Vale', responsible_name: 'Maria de Teste', email: 'contato@example.test',
+      phone: '24999998888', city: 'Vassouras', state: 'RJ',
+    } });
   });
 
   it('binds an idempotency key to the exact payload', async () => {
@@ -284,7 +353,7 @@ describe('D1 critical flows', () => {
   it('retries temporary Resend failures, prevents concurrent sends and enforces the daily cap', async () => {
     await testHandlers.handleCreate(createRequest(payload()), env, context().execution, async () => true);
     const outbox = await env.DB.prepare('SELECT id FROM email_outbox_messages').first<{ id: string }>();
-    const mailEnv = { ...env, RESEND_API_KEY: 'test-only', RESEND_FROM: 'ROTTA <test@example.test>', RESEND_DAILY_LIMIT: '2' };
+    const mailEnv = { ...env, EMAIL_DELIVERY_ENABLED: 'true', RESEND_API_KEY: 'test-only', RESEND_FROM: 'ROTTA <test@example.test>', RESEND_DAILY_LIMIT: '2' };
     const fetchMock = vi.fn().mockResolvedValueOnce(new Response('temporary', { status: 503 })).mockResolvedValue(new Response('{}', { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
     await deliverOutboxMessage(mailEnv, outbox!.id);

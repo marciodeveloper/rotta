@@ -16,6 +16,7 @@ export interface Env {
   DATA_ENCRYPTION_KEY_VERSION: string;
   CONFIRMATION_TTL_MINUTES: string;
   RESEND_API_KEY: string;
+  EMAIL_DELIVERY_ENABLED?: string;
   RESEND_DAILY_LIMIT: string;
   RESEND_FROM: string;
   STAGING_AUTH_ENABLED?: string;

@@ -31,6 +31,7 @@
     "CONFIRMATION_TTL_MINUTES": "60",
     "DATA_HMAC_KEY_VERSION": "legacy-v2",
     "DATA_ENCRYPTION_KEY_VERSION": "cloudflare-hml-v1",
+    "EMAIL_DELIVERY_ENABLED": "false",
     "RESEND_DAILY_LIMIT": "90",
     "RESEND_FROM": "ROTTA Homologação <nao-responda@example.test>",
     "STAGING_AUTH_ENABLED": "true",

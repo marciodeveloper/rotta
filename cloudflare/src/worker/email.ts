@@ -13,7 +13,9 @@ interface OutboxRow {
 const emailHtml = (businessName: string, confirmationUrl: string): string => `<!doctype html><html lang="pt-BR"><body style="font-family:Arial,sans-serif;color:#23241f"><h1>Confirme seu e-mail</h1><p>Recebemos uma manifestação de interesse para <strong>${businessName.replace(/[&<>"']/g, '')}</strong>.</p><p><a href="${confirmationUrl}">Confirmar meu e-mail</a></p><p>Se você não iniciou este pré-cadastro, ignore esta mensagem. O envio não garante aprovação ou publicação imediata.</p><p>Equipe ROTTA</p></body></html>`;
 
 export const deliverOutboxMessage = async (env: Env, outboxId: string): Promise<void> => {
-  if (!env.RESEND_API_KEY || !env.RESEND_FROM) return;
+  // A entrega externa exige habilitação explícita além das credenciais. Isso
+  // permite homologar persistência/outbox sem risco de envio acidental.
+  if (env.EMAIL_DELIVERY_ENABLED !== 'true' || !env.RESEND_API_KEY || !env.RESEND_FROM) return;
   const dailyLimit = Math.max(1, Math.min(100, Number(env.RESEND_DAILY_LIMIT) || 90));
   const quotaDay = new Date().toISOString().slice(0, 10);
   const reservation = await env.DB.prepare(`
@@ -65,7 +67,7 @@ export const deliverOutboxMessage = async (env: Env, outboxId: string): Promise<
 export const dispatchPendingOutbox = async (env: Env): Promise<void> => {
   // A coleta fechada também suspende qualquer entrega anteriormente enfileirada.
   // A guarda permanece aqui, além do agendador, para proteger chamadas futuras.
-  if (env.COLLECTION_ENABLED !== 'true') return;
+  if (env.COLLECTION_ENABLED !== 'true' || env.EMAIL_DELIVERY_ENABLED !== 'true') return;
   // One delivery consumes at most three D1 calls. Five items plus this SELECT
   // stay well below the Workers Free limit of 50 D1 queries per invocation.
   const pending = await env.DB.prepare("SELECT id FROM email_outbox_messages WHERE (status IN ('pending', 'failed') OR (status = 'processing' AND claimed_at < datetime(CURRENT_TIMESTAMP, '-10 minutes'))) AND attempts < 5 AND available_at <= CURRENT_TIMESTAMP ORDER BY available_at LIMIT 5").all<{ id: string }>();
