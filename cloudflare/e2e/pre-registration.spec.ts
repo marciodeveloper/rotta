@@ -45,7 +45,8 @@ test('navega pelas quatro etapas, preserva dados e mantém coleta fechada', asyn
   const consoleErrors: string[] = [];
   page.on('console', (message) => { if (message.type() === 'error') consoleErrors.push(message.text()); });
   await page.goto('/');
-  await expect(page.getByText('Coleta desabilitada.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Pré-cadastro em preparação', { exact: true })).toBeVisible();
+  await expect(page.getByText('Estamos preparando os últimos detalhes para receber os pré-cadastros da ROTTA. Em breve, você poderá se inscrever por aqui.', { exact: true })).toBeVisible();
   await assertNoSeriousAccessibilityIssues(page);
   await reachReview(page);
   await expect(page.locator('[name="business_name"]')).toHaveValue('Café do Vale');

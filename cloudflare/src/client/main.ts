@@ -16,7 +16,13 @@ import {
 } from './cep-address-state';
 import { applyDigitMask, formatBrazilianPhone, formatPostalCode } from './input-masks';
 import { installMediaUploads } from './media-upload';
-import { receivedMessage } from './received-message';
+import {
+  closedRegistrationMessage,
+  formIntroDescription,
+  mediaUnavailableDescription,
+  receivedMessage,
+  reviewInstruction,
+} from './received-message';
 
 const brandLockup = new URL('../../../assets/brand/rotta-lockup.svg', import.meta.url).href;
 const brandMark = new URL('../../../assets/brand/rotta-mark.svg', import.meta.url).href;
@@ -64,12 +70,6 @@ const loadConfig = async (): Promise<PublicConfig> => {
   }
 };
 
-const blockedMessage = (reason: PublicConfig['blockedReason']): string => ({
-  collection_disabled: 'Ambiente de homologação: a coleta permanece desabilitada até autorização explícita.',
-  privacy_not_approved: 'O pré-cadastro permanece bloqueado até a publicação do aviso de privacidade aprovado.',
-  turnstile_unconfigured: 'Turnstile ainda não configurado. O envio público permanece bloqueado.',
-}[reason ?? 'collection_disabled']);
-
 const inputTemplate = (name: string, label: string, options = ''): string => `
   <label class="field" data-field-container="${name}"><span>${label}</span><input id="field-${name}" name="${name}" ${options}></label>`;
 
@@ -88,8 +88,8 @@ const renderForm = (config: PublicConfig): void => {
         </div>
       </aside>
       <div class="form-panel" data-form-root>
-        <div class="form-intro"><span class="form-kicker">Manifestação de interesse</span><h2>Comece seu pré-cadastro</h2><p>Leva cerca de 5 minutos. Seus dados serão usados exclusivamente para confirmação e avaliação.</p></div>
-        ${config.registrationOpen ? '' : `<div class="integration-pending" role="status"><strong>Coleta desabilitada.</strong> ${escapeHtml(blockedMessage(config.blockedReason))} Você pode navegar e validar o fluxo localmente; nenhum dado será enviado.</div>`}
+        <div class="form-intro"><span class="form-kicker">Manifestação de interesse</span><h2>Comece seu pré-cadastro</h2><p>${escapeHtml(formIntroDescription(config.emailDeliveryEnabled))}</p></div>
+        ${config.registrationOpen ? '' : `<div class="integration-pending" role="status"><strong>${escapeHtml(closedRegistrationMessage.title)}</strong> ${escapeHtml(closedRegistrationMessage.description)}</div>`}
         <div class="alert alert-error" role="alert" tabindex="-1" data-error-summary hidden><strong>Revise os campos indicados.</strong><ul></ul></div>
         <form data-registration-form novalidate>
           <input class="honeypot" type="text" name="company_website" tabindex="-1" autocomplete="off" aria-hidden="true">
@@ -152,14 +152,14 @@ const renderForm = (config: PublicConfig): void => {
           </section>
           <section class="form-step" data-step="4" aria-labelledby="step-4-title" hidden>
             <div class="step-heading"><span>04 / 04</span><h3 id="step-4-title" tabindex="-1">Revisão e privacidade</h3></div>
-            <div class="review-note"><strong>Revise antes de enviar</strong><p>Confira cada seção. Após o envio, mandaremos um link de confirmação ao e-mail informado.</p></div>
+            <div class="review-note"><strong>Revise antes de enviar</strong><p>${escapeHtml(reviewInstruction(config.emailDeliveryEnabled))}</p></div>
             <div class="review-grid" data-review-summary aria-live="polite"></div>
-            ${config.mediaUploadEnabled ? `<section class="media-uploader" aria-labelledby="media-title"><h4 id="media-title">Imagens do negócio <small>opcionais</small></h4><p>JPEG, PNG ou WebP, até 5 MB por imagem. Metadados sensíveis não são aceitos.</p><div class="media-inputs"><label class="button button-secondary">Adicionar logomarca<input type="file" accept="image/jpeg,image/png,image/webp" data-media-input="logo"></label><label class="button button-secondary">Adicionar capa<input type="file" accept="image/jpeg,image/png,image/webp" data-media-input="cover"></label><label class="button button-secondary">Adicionar galeria<input type="file" accept="image/jpeg,image/png,image/webp" multiple data-media-input="gallery"></label></div><div class="alert alert-error" data-media-error role="alert" hidden></div><div class="media-preview-grid" data-media-preview></div></section>` : `<div class="media-disabled"><strong>Imagens do negócio</strong><p>Upload preparado, mas desabilitado até a homologação do bucket R2 privado. Nenhum arquivo será aceito agora.</p></div>`}
+            ${config.mediaUploadEnabled ? `<section class="media-uploader" aria-labelledby="media-title"><h4 id="media-title">Imagens do negócio <small>opcionais</small></h4><p>JPEG, PNG ou WebP, até 5 MB por imagem. Metadados sensíveis não são aceitos.</p><div class="media-inputs"><label class="button button-secondary">Adicionar logomarca<input type="file" accept="image/jpeg,image/png,image/webp" data-media-input="logo"></label><label class="button button-secondary">Adicionar capa<input type="file" accept="image/jpeg,image/png,image/webp" data-media-input="cover"></label><label class="button button-secondary">Adicionar galeria<input type="file" accept="image/jpeg,image/png,image/webp" multiple data-media-input="gallery"></label></div><div class="alert alert-error" data-media-error role="alert" hidden></div><div class="media-preview-grid" data-media-preview></div></section>` : `<div class="media-disabled"><strong>Imagens do negócio</strong><p>${escapeHtml(mediaUnavailableDescription)}</p></div>`}
             <h4 class="privacy-heading">Privacidade e consentimento</h4>
             <article class="privacy-card" tabindex="0" aria-label="Aviso de privacidade"><span data-privacy-version></span><h4 data-privacy-title></h4><p data-privacy-content></p><dl><div><dt>Finalidade</dt><dd data-privacy-purpose></dd></div><div><dt>Controlador</dt><dd data-privacy-controller></dd></div><div><dt>Contato</dt><dd data-privacy-contact></dd></div><div><dt>Base legal e retenção</dt><dd data-privacy-legal></dd></div></dl></article>
             <div data-field-container="privacy_accepted"><label class="check-field"><input id="field-privacy_accepted" type="checkbox" name="privacy_accepted" value="1" required><span>Li e aceito o aviso de privacidade apresentado.</span></label></div>
             <label class="check-field"><input type="checkbox" name="marketing_opt_in" value="1"><span>Quero receber novidades da ROTTA. <small>Opcional e desmarcado por padrão.</small></span></label>
-            <div data-field-container="cf-turnstile-response" data-turnstile-slot>${config.registrationOpen ? '' : `<div class="integration-pending" role="status">${escapeHtml(blockedMessage(config.blockedReason))}</div>`}</div>
+            <div data-field-container="cf-turnstile-response" data-turnstile-slot>${config.registrationOpen ? '' : `<div class="integration-pending" role="status">${escapeHtml(closedRegistrationMessage.stepNotice)}</div>`}</div>
             <div class="step-actions"><button class="button button-secondary" type="button" data-previous>Voltar</button><button class="button button-primary" type="submit" ${config.registrationOpen ? '' : 'disabled'}>Enviar pré-cadastro</button></div>
           </section>
         </form>
