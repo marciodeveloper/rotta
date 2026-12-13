@@ -25,7 +25,7 @@
     "COLLECTION_ENABLED": "false",
     "CEP_LOOKUP_ENABLED": "true",
     "MEDIA_UPLOAD_ENABLED": "false",
-    "TURNSTILE_SITE_KEY": "",
+    "TURNSTILE_SITE_KEY": "0x4AAAAAAGraJWWcGo00iq6L",
     "TURNSTILE_EXPECTED_ACTION": "pre_registration",
     "TURNSTILE_EXPECTED_HOSTNAME": "rotta-prelaunch-staging.jose-barthem.workers.dev",
     "CONFIRMATION_TTL_MINUTES": "60",
